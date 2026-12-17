@@ -98,26 +98,31 @@ app.use(
   }),
 );
 
-app.use(
-  rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 min
-    max: 300,
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: (req) => req.path.startsWith('/monitoring'),
-  }),
-);
+// Rate limiting is off in development: tsx watch keeps the in-memory counters
+// across a long session, and a dev dashboard polls far more than a user would.
+if (config.rateLimit.enabled) {
+  app.use(
+    rateLimit({
+      windowMs: 15 * 60 * 1000, // 15 min
+      max: config.rateLimit.max,
+      standardHeaders: true,
+      legacyHeaders: false,
+      // Mounted at the root, so the path still carries the /api prefix.
+      skip: (req) => req.path.startsWith('/api/monitoring'),
+    }),
+  );
 
-// Dedicated, lenient limiter for monitoring polling endpoints
-app.use(
-  '/api/monitoring',
-  rateLimit({
-    windowMs: 60 * 1000, // 1 min
-    max: 60,             // 1 req/s sustained
-    standardHeaders: true,
-    legacyHeaders: false,
-  }),
-);
+  // Dedicated, lenient limiter for monitoring polling endpoints
+  app.use(
+    '/api/monitoring',
+    rateLimit({
+      windowMs: 60 * 1000, // 1 min
+      max: config.rateLimit.monitoringMax,
+      standardHeaders: true,
+      legacyHeaders: false,
+    }),
+  );
+}
 
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 app.use(express.json({ limit: '10mb' }));

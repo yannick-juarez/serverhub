@@ -31,5 +31,12 @@ export const config = {
 
   filesRoot: process.env.FILES_ROOT ?? '/var/www',
 
+  rateLimit: {
+    // RATE_LIMIT=on|off overrides the default (off in development only).
+    enabled: (process.env.RATE_LIMIT ?? ((process.env.NODE_ENV ?? 'development') === 'development' ? 'off' : 'on')) !== 'off',
+    max: parseInt(process.env.RATE_LIMIT_MAX ?? '1000', 10), // per IP per 15 min
+    monitoringMax: parseInt(process.env.RATE_LIMIT_MONITORING_MAX ?? '120', 10), // per IP per min
+  },
+
   corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:5173').split(','),
 } as const;
