@@ -1,7 +1,7 @@
 // src/pages/Login.jsx
 import { useState, useRef, useEffect } from "react";
 
-import { HiOutlineFingerPrint } from "react-icons/hi2";
+import { HiOutlineArrowTopRightOnSquare, HiOutlineFingerPrint } from "react-icons/hi2";
 import Input from "../components/Input";
 import PasswordField from "../ui/PasswordField";
 import useDocumentTitle from "../hooks/useDocumentTitle";
@@ -9,8 +9,9 @@ import Polarstar from "../components/Polarstar";
 import { signIn, type Session } from "../api/account";
 import { ApiError } from "../api/http";
 import { isPasskeyCancelled, passkeyErrorMessage, passkeysAvailable, signInWithPasskey } from "../core/account/passkeys";
+import { canUseBrowser, continueInBrowser, finishBrowserSignIn } from "../core/account/appSignIn";
 import { getLastVisitedPath } from "../core/lastVisitedPath";
-import { invitationReturnPath, saveSession } from "../core/session";
+import { loginReturnPath, saveSession } from "../core/session";
 
 const Login = () => {
   useDocumentTitle("LOGIN - INTERFACE");
@@ -18,10 +19,12 @@ const Login = () => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<"password" | "passkey" | null>(null);
-  const next = invitationReturnPath(window.location.search);
-  // From an invitation, the account is opened with it.
-  const register = next ? `/signup?invitation=${encodeURIComponent(next.slice("/invite/".length))}` : "/signup";
+  const [busy, setBusy] = useState<"password" | "passkey" | "app" | null>(null);
+  const next = loginReturnPath(window.location.search);
+  // From an invitation, the account is opened with it; for the desktop app, it comes back to it.
+  const [, from, id] = next?.split("/") ?? [];
+  const register = from ? `/signup?${from === "invite" ? "invitation" : "app"}=${encodeURIComponent(id)}` : "/signup";
+  const [inBrowser, setInBrowser] = useState(false);
 
   const [isDarkMode, setIsDarkMode] = useState(true);
   
@@ -64,10 +67,10 @@ const Login = () => {
     }
   };
 
-  const enter = (session: Session) => {
+  const enter = (session: Session, destination = next) => {
     saveSession(session.token, session.username);
     // A real page load: the platform is another bundle than the login.
-    window.location.replace(next ?? getLastVisitedPath(session.username) ?? "/");
+    window.location.replace(destination ?? getLastVisitedPath(session.username) ?? "/");
   };
 
   const handleLogin = async () => {
@@ -83,6 +86,28 @@ const Login = () => {
           : "The server did not answer. Please try again.");
       setBusy(null);
     }
+  };
+
+  // In the desktop app, back from the browser.
+  const finishing = useRef(false);
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get("code");
+    if (!code || !canUseBrowser || finishing.current) return;
+    finishing.current = true;
+    window.history.replaceState(null, "", "/login");
+    setBusy("app");
+    finishBrowserSignIn(code).then((result) => enter(result.session, result.next)).catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : "Please try again.");
+      setBusy(null);
+    });
+    // Once, for the address this page was opened at.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleBrowser = () => {
+    setError("");
+    setInBrowser(true);
+    void continueInBrowser({ next });
   };
 
   const handlePasskey = async () => {
@@ -164,6 +189,20 @@ const Login = () => {
                 {busy === "passkey" ? "Waiting for your device…" : "Use a passkey"}
               </button>
             )}
+            {canUseBrowser && (
+              <button
+                type="button"
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 px-3 py-2 text-xs font-semibold text-white transition hover:bg-white/10"
+                onClick={handleBrowser}
+                disabled={busy !== null}
+              >
+                <HiOutlineArrowTopRightOnSquare aria-hidden="true" className="h-4 w-4" />
+                {busy === "app" ? "Signing in…" : "Sign in with your browser"}
+              </button>
+            )}
+            {canUseBrowser && <p role="status" className="text-xs leading-relaxed text-gray-400">
+              {inBrowser ? "Continue in your browser: it brings you back here." : "To use a passkey or a saved password."}
+            </p>}
             {error && <p role="alert" className="text-red-400 text-xs mt-2">{error}</p>}
             <div className="flex justify-between gap-2 pt-1 text-xs text-gray-400">
               <a href="/forgot-password" className="hover:text-white hover:underline">Forgot password?</a>

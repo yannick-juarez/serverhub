@@ -11,6 +11,7 @@ import MediaViewerProvider from "./MediaViewer/MediaViewer";
 import DisplaySettingsProvider from "../core/DisplaySettingsProvider";
 
 import { useEnvironments } from "../core/environments/context";
+import { bannerInTitleBar, useTitleBarBanner } from "../core/titleBarBanner";
 import { saveLastVisitedPath } from "../core/lastVisitedPath";
 import {
   AppDisabledPanel,
@@ -35,7 +36,9 @@ const ProtectedRoute = ({ children, opaque = true, appId, standalone = false, na
   const token = Cookies.get("token");
   const { status, error, active, refresh, isAppEnabled } = useEnvironments();
   const { pathname, search, hash } = useLocation();
-  const selectedBanner = active?.banner ?? null;
+  const environmentBanner = active?.banner ?? null;
+  const selectedBanner = bannerInTitleBar ? null : environmentBanner;
+  useTitleBarBanner(token && status === "ready" && !standalone ? environmentBanner : null);
 
   const isFooterVisible = false;
   const isContained = native || ["situations", "map", "sat", "graph", "feeds", "globe"].includes(appId ?? "");

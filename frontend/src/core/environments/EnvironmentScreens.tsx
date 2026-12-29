@@ -5,6 +5,7 @@ import { EnvironmentSetupPanel } from "./EnvironmentSetup";
 import PublicEnvironments from "./PublicEnvironments";
 import { environmentHomePath } from "./apps";
 import { inEnvironment } from "./permissions";
+import { SplashHold } from "../../splash/Splash";
 
 const Shell = ({ children, dotGrid = false }: { children: ReactNode; dotGrid?: boolean }) => (
   <div
@@ -19,7 +20,7 @@ const Shell = ({ children, dotGrid = false }: { children: ReactNode; dotGrid?: b
 );
 
 export const EnvironmentLoading = () => (
-  <div className="flex h-screen w-screen items-center justify-center text-sm text-white/60">Chargement de l'environnement…</div>
+  <div className="flex h-screen w-screen items-center justify-center text-sm text-white/60"><SplashHold />Chargement de l'environnement…</div>
 );
 
 export const EnvironmentLoadError = ({ message, onRetry }: { message: string | null; onRetry: () => void }) => (

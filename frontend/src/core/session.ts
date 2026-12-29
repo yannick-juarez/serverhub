@@ -7,8 +7,8 @@ export function saveSession(token: string, username: string): void {
   if (username.trim()) Cookies.set("user", username.trim(), cookie);
 }
 
-/** Where the login leads when asked to: an invitation only, never an address someone could forge. */
-export function invitationReturnPath(search: string): string | null {
+/** Where the login leads when asked to: an invitation or the desktop app only, never an address someone could forge. */
+export function loginReturnPath(search: string): string | null {
   const next = new URLSearchParams(search).get("next");
-  return next && /^\/invite\/[\w-]+$/.test(next) ? next : null;
+  return next && /^\/(invite|open-app)\/[\w-]+$/.test(next) ? next : null;
 }

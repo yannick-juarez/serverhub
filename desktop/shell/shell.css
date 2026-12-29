@@ -35,6 +35,13 @@ nav button:disabled { opacity: 0.3; }
 #notice i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: breathe 1.4s ease-in-out infinite; }
 #notice.restored { background: rgb(52 211 153 / 0.12); color: #6ee7b7; }
 #notice.restored i { animation: none; }
+/* The environment's banner takes the whole bar. */
+.banner .bar { background: var(--banner); color: var(--banner-text); border-bottom-color: transparent; }
+.banner nav svg, .banner .bar button:hover:not(:disabled) svg { stroke: currentColor; }
+.banner #title { max-width: calc(100vw - 340px); color: inherit; font-weight: 600; }
+/* Next to a notice, the text takes the room left rather than the middle. */
+.banner.noticed #title { position: static; flex: 1; min-width: 0; max-width: none; transform: none; text-align: center; }
+.banner #notice { background: #000; }
 #progress { position: absolute; left: 0; bottom: -1px; width: 100%; height: 1px; overflow: hidden; opacity: 0; transition: opacity 0.3s; }
 #progress::after {
   content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; animation: slide 1.1s ease-in-out infinite;

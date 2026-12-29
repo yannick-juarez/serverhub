@@ -1,3 +1,5 @@
+import type { PublicationCategory } from "../../api/publications";
+import { templateCategories } from "../../core/publishing/model";
 import type {
   Binding, GraphCatalog, GraphDocument, GraphEdge, GraphNode, NodeCategory, NodeDefinition, NodeResult, PinType, Row, SchemaId,
 } from "../../api/graphs";
@@ -348,21 +350,13 @@ export const redo = (history: History): History => history.future.length
   : history;
 
 // ── Templates ───────────────────────────────────────────────────────────────────
-export type TemplateCategory = "blank" | "commerce" | "contacts" | "mail" | "planning" | "tasks" | "files" | "data";
+/** "blank" (Empty graph) is pinned apart. */
+export type TemplateCategory = "blank" | PublicationCategory;
 export type Template = { id: string; name: string; category: TemplateCategory; description: string; build: () => GraphDocument };
 
-/** Columns of the New graph dialog, in order; "blank" (Empty graph) is pinned apart, above them. */
-export const templateCategories: { id: Exclude<TemplateCategory, "blank">; label: string }[] = [
-  { id: "commerce", label: "Commerce" },
-  { id: "contacts", label: "Contacts" },
-  { id: "mail", label: "Mail" },
-  { id: "planning", label: "Planning" },
-  { id: "tasks", label: "Tasks" },
-  { id: "files", label: "Files" },
-  { id: "data", label: "Data & APIs" },
-];
+export { templateCategories };
 
-export type TemplateFilter = "all" | (typeof templateCategories)[number]["id"];
+export type TemplateFilter = "all" | PublicationCategory;
 
 /** The template category matching what a graph produces, so one filter serves graphs and templates. */
 const outputCategories: Record<string, TemplateFilter> = {

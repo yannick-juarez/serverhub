@@ -20,35 +20,57 @@
         background-color: black;
         color: white;
       }
-      /* Shown until the app starts, then replaced by React. */
-      .boot {
+      /* The opening screen, on top of the app until src/splash/curtain.ts opens it. Same markup in index.html and app.html. */
+      #splash {
         position: fixed;
         inset: 0;
-        display: grid;
-        place-items: center;
+        z-index: 2147483647;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 24px;
+        overflow: hidden;
       }
-      .boot::after {
-        content: '';
-        width: 28px;
-        height: 28px;
+      .splash-half {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: calc(50% + 1px);
+        background: black;
+      }
+      .splash-half + .splash-half { left: auto; right: 0; }
+      .splash-star { position: relative; width: 72px; height: 72px; }
+      .splash-wheel {
+        position: relative;
+        box-sizing: border-box;
+        width: 32px;
+        height: 32px;
         border: 2px solid rgba(255, 255, 255, 0.15);
         border-top-color: rgba(255, 255, 255, 0.8);
         border-radius: 50%;
-        animation: boot-spin 0.8s linear infinite;
+        animation: splash-spin 0.8s linear infinite;
       }
-      @keyframes boot-spin {
+      @keyframes splash-spin {
         to { transform: rotate(360deg); }
       }
     </style>
   </head>
   <body>
-    <div id="root"><div class="boot" role="status" aria-label="Loading"></div></div>
+    <div id="splash" role="status" aria-label="Loading">
+      <div class="splash-half"></div>
+      <div class="splash-half"></div>
+      <canvas class="splash-star" aria-hidden="true"></canvas>
+      <div class="splash-wheel"></div>
+    </div>
+    <div id="root"></div>
     <script>
       // iOS Safari ignores user-scalable=no for pinch: block its gesture events.
       ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (type) {
         document.addEventListener(type, function (event) { event.preventDefault(); }, { passive: false });
       });
     </script>
-    <script type="module" src="/src/site.tsx"></script>
+    <script type="module" src="/src/splash/site-entry.ts"></script>
   </body>
 </html>

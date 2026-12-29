@@ -12,6 +12,7 @@ import Skeleton from "../../../ui/Skeleton";
 import { useToaster } from "../../../ui/toaster-context";
 import { AvatarField, IdentityFields, MIN_PASSWORD, NewPasswordField, PROFILE_LIMITS, TextField, type Identity } from "../../account/AccountFields";
 import { useAccount } from "../../account/context";
+import { desktopApp } from "../../desktopApp";
 import { createPasskey, isPasskeyCancelled, passkeyErrorMessage, passkeysAvailable } from "../../account/passkeys";
 import { labelClass } from "../../environments/EnvironmentFields";
 import { saveSession } from "../../session";
@@ -164,6 +165,7 @@ function PasskeysBlock() {
         </ul>
       ) : null}
       {available ? <Button variant="secondary" loading={busy} onClick={() => void run("The passkey was not added", createPasskey)}><HiOutlineFingerPrint className="h-4 w-4" />Add a passkey</Button>
+        : desktopApp?.openInBrowser ? <Button variant="secondary" onClick={() => desktopApp?.openInBrowser?.(window.location.pathname)}><HiOutlineFingerPrint className="h-4 w-4" />Add a passkey in your browser</Button>
         : <p className="text-xs leading-relaxed text-gray-400">Browsers only offer passkeys on a secure address (https) with a domain name.</p>}
     </Block>
   );

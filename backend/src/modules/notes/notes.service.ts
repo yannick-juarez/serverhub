@@ -1,6 +1,7 @@
 import { newId } from '../storage/ids';
 import { getDb } from '../storage/db';
 import { forgetHistory, isBeingCreated, recordEvent } from '../history/history.service';
+import { forgetPublication } from '../publications/publications.service';
 import { forgetShares } from '../shares/shares.service';
 
 /**
@@ -121,7 +122,7 @@ export function deleteFolder(environmentId: string, owner: string, id: string, k
 
 function deleteNotesIn(folderId: string): number {
   const ids = (db().prepare('SELECT id FROM notes WHERE folder_id = ?').all(folderId) as { id: string }[]).map((row) => row.id);
-  for (const id of ids) { forgetShares('note', id); forgetHistory('note', id); }
+  for (const id of ids) { forgetShares('note', id); forgetPublication('note', id); forgetHistory('note', id); }
   return db().prepare('DELETE FROM notes WHERE folder_id = ?').run(folderId).changes;
 }
 
@@ -241,5 +242,6 @@ export function deleteNote(environmentId: string, owner: string, id: string): vo
   getNote(environmentId, owner, id);
   db().prepare('DELETE FROM notes WHERE id = ?').run(id);
   forgetShares('note', id);
+  forgetPublication('note', id);
   forgetHistory('note', id);
 }

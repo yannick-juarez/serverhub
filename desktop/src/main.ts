@@ -1,5 +1,5 @@
-import { app, ipcMain, powerMonitor, session } from 'electron';
-import { deepLinkToUrl, PROTOCOL } from './links';
+import { app, ipcMain, powerMonitor, session, shell } from 'electron';
+import { browserUrl, deepLinkToUrl, parseBanner, PROTOCOL } from './links';
 import { keepSignedIn, setupDownloads, setupPermissions } from './session';
 import { readState, writeState } from './state';
 import { getStrings } from './strings';
@@ -45,6 +45,13 @@ async function start(): Promise<void> {
 
   // From the platform's own page only, not from a site shown in a window it opened.
   const fromPage = (event: Electron.IpcMainEvent) => main?.isPage(event.sender) && event.senderFrame?.origin === ORIGIN;
+  // Always answered: the preload waits for it.
+  ipcMain.on('page:is-main', (event) => { event.returnValue = main?.isPage(event.sender) ?? false; });
+  ipcMain.on('page:banner', (event, banner) => { if (fromPage(event)) main?.setBanner(parseBanner(banner)); });
+  ipcMain.on('page:open-in-browser', (event, path) => {
+    const url = fromPage(event) ? browserUrl(path, ORIGIN) : null;
+    if (url) void shell.openExternal(url);
+  });
   ipcMain.on('page:focus', (event) => { if (fromPage(event)) main?.focus(); });
   ipcMain.on('page:notified', (event) => {
     if (!fromPage(event) || !main || main.window.isFocused()) return;

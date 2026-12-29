@@ -15,6 +15,7 @@ import ToasterProvider from "./ui/Toaster";
 import CopilotProvider from "./core/copilot/CopilotProvider";
 import { useEnvironments } from "./core/environments/context";
 import { environmentHomePath } from "./core/environments/apps";
+import { SplashHold, SplashReady } from "./splash/Splash";
 import InvitePage from "./core/environments/InvitePage";
 
 const EnvironmentHome = ({ enabledMap }: { enabledMap: AppFlagMap }) => {
@@ -25,7 +26,7 @@ const EnvironmentHome = ({ enabledMap }: { enabledMap: AppFlagMap }) => {
 /** The login, the landing page and the sign-up are a separate bundle (site.tsx), the only one served without a session: load it. */
 function PublicPage() {
   useEffect(() => window.location.reload(), []);
-  return null;
+  return <SplashHold />;
 }
 
 /** Old app URLs (bookmarks, last visited page) keep working: same query and hash, new path. */
@@ -102,7 +103,7 @@ function EnvironmentRoutes() {
 
   return (
     <Routes key={environmentId ?? "no-environment"}>
-        {["/login", "/landing", "/signup", "/forgot-password", "/reset/:token", "/verify/:token"].map((path) => <Route key={path} path={path} element={<PublicPage />} />)}
+        {["/login", "/landing", "/signup", "/forgot-password", "/reset/:token", "/verify/:token", "/open-app/:challenge"].map((path) => <Route key={path} path={path} element={<PublicPage />} />)}
         {/* Outside ProtectedRoute: the person invited may not belong to any environment yet. */}
         <Route path="/invite/:token" element={<InvitePage />} />
         <Route path="/folders" element={<RenamedRoute to="/files" />} />
@@ -162,7 +163,7 @@ function EnvironmentRoutes() {
           path="/flir"
           element={
             <ProtectedRoute appId="feeds" standalone>
-              <Suspense fallback={<div className="fixed inset-0 bg-black" role="status" aria-label="Loading FLIR view" />}>
+              <Suspense fallback={<div className="fixed inset-0 bg-black" role="status" aria-label="Loading FLIR view"><SplashHold /></div>}>
                 <FlirPage />
               </Suspense>
             </ProtectedRoute>
@@ -179,13 +180,14 @@ function EnvironmentRoutes() {
 function App() {
   return (
     <AccountProvider>
-      <EnvironmentProvider>
-        <ToasterProvider>
+      <SplashReady />
+      <ToasterProvider>
+        <EnvironmentProvider>
           <CopilotProvider>
             <EnvironmentRoutes />
           </CopilotProvider>
-        </ToasterProvider>
-      </EnvironmentProvider>
+        </EnvironmentProvider>
+      </ToasterProvider>
     </AccountProvider>
   );
 }

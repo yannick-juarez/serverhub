@@ -88,7 +88,7 @@ export function publicAndPlatformPages(): Plugin {
           && !/^\/(api|samples|dossiers|cesium|src|node_modules|@[^/]*)(\/|$)/.test(pathname)
         if (!isPage) return next()
         const suffix = query ? `?${query}` : ''
-        if (/^\/(login|landing|signup|forgot-password)$|^\/(reset|verify)\/[\w-]+$/.test(pathname)) {
+        if (/^\/(login|landing|signup|forgot-password)$|^\/(reset|verify|open-app)\/[\w-]+$/.test(pathname)) {
           req.url = `/index.html${suffix}`
         } else if (/(?:^|;\s*)token=[^;]/.test(req.headers.cookie ?? '')) {
           req.url = `/app.html${suffix}`

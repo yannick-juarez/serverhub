@@ -8,7 +8,7 @@ import { getDb } from '../storage/db';
  * nothing can be restored from here. Editors save by themselves every second, so what one person does in a row is one event.
  */
 export type HistoryKind = 'graph' | 'note' | 'table';
-export type HistoryAction = 'created' | 'edited' | 'renamed' | 'ran' | 'shared' | 'unshared' | 'access' | 'owner';
+export type HistoryAction = 'created' | 'edited' | 'renamed' | 'ran' | 'shared' | 'unshared' | 'access' | 'owner' | 'published' | 'unpublished';
 export type HistoryDetail = {
   /** Renamed. */
   from?: string; to?: string;
@@ -29,7 +29,7 @@ export type HistoryEvent = {
 const SHARING: readonly HistoryAction[] = ['shared', 'unshared', 'access', 'owner'];
 const MINUTE = 60_000;
 /** How long after the last one the same thing done by the same person is still the same event. */
-const MERGED: Partial<Record<HistoryAction, number>> = { edited: 30 * MINUTE, renamed: 10 * MINUTE, ran: 30 * MINUTE, shared: 10 * MINUTE, access: 10 * MINUTE };
+const MERGED: Partial<Record<HistoryAction, number>> = { edited: 30 * MINUTE, renamed: 10 * MINUTE, ran: 30 * MINUTE, shared: 10 * MINUTE, access: 10 * MINUTE, published: 10 * MINUTE };
 /** A long life is cut to its latest events; the creation always stays. */
 const MAX_EVENTS = 500;
 

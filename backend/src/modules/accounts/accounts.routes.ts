@@ -6,6 +6,7 @@ import { requireAuth } from '../../middleware/auth';
 import { requestOrigin } from '../../middleware/origin';
 import { platformMail } from '../mail/mail.platform';
 import * as accounts from './accounts.service';
+import { createAppCode, signInWithAppCode } from './app-signin.service';
 import * as passkeys from './passkeys.service';
 import { listPeople, parseImage, readAvatar, requireProfile, saveAvatar } from './profiles.service';
 
@@ -27,6 +28,9 @@ publicAccountsRouter.post('/passkey/options', limit(60), asyncHandler(async (req
 publicAccountsRouter.post('/passkey', limit(20), asyncHandler(async (req, res) => {
   res.json({ success: true, data: await passkeys.signInWithPasskey(requestOrigin(req), req.body) });
 }));
+publicAccountsRouter.post('/app', limit(20), (req, res) => {
+  res.json({ success: true, data: signInWithAppCode(field(req, 'code'), field(req, 'verifier')) });
+});
 publicAccountsRouter.post('/password/forgot', limit(10), (req, res) => {
   accounts.requestReset(field(req, 'email'));
   res.json({ success: true });
@@ -67,6 +71,7 @@ accountRouter.post('/sessions/end', (req, res) => { res.json({ success: true, da
 accountRouter.post('/email/verify', limit(10), asyncHandler(async (req, res) => {
   res.json({ success: true, data: { sent: await accounts.sendVerification(me(req)) } });
 }));
+accountRouter.post('/app-code', limit(30), (req, res) => { res.json({ success: true, data: createAppCode(me(req), field(req, 'challenge')) }); });
 accountRouter.get('/passkeys', (req, res) => { res.json({ success: true, data: passkeys.listPasskeys(me(req)) }); });
 accountRouter.post('/passkeys/options', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await passkeys.registrationOptions(me(req), requestOrigin(req)) });

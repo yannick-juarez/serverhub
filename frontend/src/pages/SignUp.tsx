@@ -6,6 +6,7 @@ import { getSignUpOptions, signUp, type SignUpMode } from "../api/account";
 import { ApiError } from "../api/http";
 import { previewInvitation, type InvitationPreview } from "../api/invitations";
 import { AvatarField, IdentityFields, MIN_PASSWORD, NewPasswordField, PROFILE_LIMITS, TextField, type Identity } from "../core/account/AccountFields";
+import { canUseBrowser, continueInBrowser } from "../core/account/appSignIn";
 import { createPasskey, isPasskeyCancelled, passkeyErrorMessage, passkeysAvailable } from "../core/account/passkeys";
 import PublicShell, { publicLinkClass } from "../core/account/PublicShell";
 import { EnvironmentTile } from "../core/environments/EnvironmentMark";
@@ -28,8 +29,11 @@ export default function SignUp() {
   const [params] = useSearchParams();
   const token = params.get("invitation");
   const invitation = token && /^[\w-]+$/.test(token) ? token : null;
-  const destination = invitation ? `/invite/${invitation}` : "/";
-  const login = invitation ? `/login?next=${encodeURIComponent(destination)}` : "/login";
+  // Opened by the desktop app: it takes over once the account exists.
+  const app = params.get("app");
+  const challenge = app && /^[\w-]+$/.test(app) ? app : null;
+  const destination = challenge ? `/open-app/${challenge}` : invitation ? `/invite/${invitation}` : "/";
+  const login = destination === "/" ? "/login" : `/login?next=${encodeURIComponent(destination)}`;
 
   const [mode, setMode] = useState<SignUpMode | null>(null);
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
@@ -178,6 +182,10 @@ export default function SignUp() {
           </Button>
         </div>
       </form>
+      {canUseBrowser && step === 0 ? <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
+        <Button className="w-full" variant="secondary" onClick={() => void continueInBrowser({ signUp: true, invitation, next: invitation ? destination : null })}>Sign up in your browser</Button>
+        <p className="text-xs leading-relaxed text-gray-400">To get a suggested password or add a passkey. Your browser then brings you back here.</p>
+      </div> : null}
     </PublicShell>
   );
 }

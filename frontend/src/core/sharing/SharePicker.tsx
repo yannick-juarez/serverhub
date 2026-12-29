@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import {
-  HiOutlineBuildingOffice2, HiOutlineCheck, HiOutlineClipboard, HiOutlineKey, HiOutlineChevronDown, HiOutlineEnvelope, HiOutlineEye, HiOutlineLink, HiOutlineLockClosed,
+  HiOutlineBuildingOffice2, HiOutlineCheck, HiOutlineClipboard, HiOutlineKey, HiOutlineChevronDown, HiOutlineEnvelope, HiOutlineEye, HiOutlineGlobeAlt, HiOutlineLink, HiOutlineLockClosed,
   HiOutlineMagnifyingGlass, HiOutlinePencil, HiOutlinePlus, HiOutlineSquares2X2, HiOutlineUserGroup, HiOutlineUserPlus, HiOutlineUsers, HiOutlineXMark,
 } from "react-icons/hi2";
 import type { SentInvitation } from "../../api/invitations";
@@ -9,6 +9,7 @@ import {
   fetchSharing, inviteToFile, removeShareGrant, setGeneralAccess, setShareGrant, transferFile,
   type FileOrigin, type FileRole, type FileSharing, type GeneralAccess, type GrantType, type ShareCandidate, type ShareGroupCandidate, type ShareKind, type ShareRole,
 } from "../../api/shares";
+import { fetchPublication, type PublicationState } from "../../api/publications";
 import Button from "../../ui/Button";
 import { copyText } from "../../ui/clipboard";
 import ConfirmDialog from "../../ui/ConfirmDialog";
@@ -22,6 +23,8 @@ import { UserAvatar } from "../../ui/Users";
 import { useEnvironments } from "../environments/context";
 import { SenderField, SentInvitationList, useInvitationSender } from "../environments/InvitePeople";
 import { useContextMenu, type ContextMenuItems } from "../../ui/useContextMenu";
+import { usesText } from "../publishing/model";
+import PublishDialog from "../publishing/PublishDialog";
 import { onShareRequest } from "./shareRequest";
 import { describeReach, inView, isEmail, matches, ROLE_LABELS, rowMatches, shareLink, shareRows, type ShareRow, type ShareView } from "./model";
 
@@ -56,6 +59,7 @@ export default function SharePicker({ kind, id, name, onChanged, centerOn }: Sha
   const [sharing, setSharing] = useState<FileSharing | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [newOwner, setNewOwner] = useState<ShareCandidate | null>(null);
   /** The last request made: an older answer, or one about another file, is dropped. */
   const request = useRef(0);
@@ -73,7 +77,7 @@ export default function SharePicker({ kind, id, name, onChanged, centerOn }: Sha
   }, [kind, id]);
   useEffect(() => { const requests = request; void load(); return () => { requests.current++; }; }, [load]);
 
-  useEffect(() => onShareRequest(kind, id, () => { void load(); setOpen(true); }), [kind, id, load]);
+  useEffect(() => onShareRequest(kind, id, (part) => { if (part === "publish") setPublishing(true); else { void load(); setOpen(true); } }), [kind, id, load]);
 
   const change = useCallback(async <T extends FileSharing | null>(work: () => Promise<T>): Promise<T | undefined> => {
     const current = ++request.current;
@@ -105,11 +109,13 @@ export default function SharePicker({ kind, id, name, onChanged, centerOn }: Sha
     <Popover anchorRef={triggerRef} open={open} onClose={() => setOpen(false)} align="end" centerOn={centerOn} gap={6} id={popupId} label={`Share ${name}`}
       className="w-[min(46rem,calc(100vw-1rem))] !rounded-xl">
       {sharing
-        ? <SharePanel sharing={sharing} name={name} busy={busy} change={change} onTransfer={(person) => { setOpen(false); setNewOwner(person); }} />
+        ? <SharePanel sharing={sharing} name={name} busy={busy} change={change} onTransfer={(person) => { setOpen(false); setNewOwner(person); }}
+          onPublish={() => { setOpen(false); setPublishing(true); }} />
         : <div className="p-6 text-center text-xs text-gray-400" role={error ? "alert" : "status"}>
           {error || "Loading…"}{error && <Button size="sm" variant="secondary" className="ml-3" onClick={() => void load()}>Retry</Button>}
         </div>}
     </Popover>
+    {publishing && <PublishDialog kind={kind} id={id} name={name} onClose={() => setPublishing(false)} />}
     <ConfirmDialog open={!!newOwner} title={`Make ${newOwner?.displayName ?? ""} the owner?`} loading={busy} confirmLabel="Make owner"
       description={`They will decide who has access to “${name}”, and can delete it. You will still be able to edit it, but not to take it back.`}
       onCancel={() => setNewOwner(null)}
@@ -120,8 +126,8 @@ export default function SharePicker({ kind, id, name, onChanged, centerOn }: Sha
 type MenuProps = { onContextMenu: (event: MouseEvent<HTMLElement>) => void; onKeyDown: (event: KeyboardEvent<HTMLElement>) => void };
 type Change = <T extends FileSharing | null>(work: () => Promise<T>) => Promise<T | undefined>;
 
-function SharePanel({ sharing, name, busy, change, onTransfer }: {
-  sharing: FileSharing; name: string; busy: boolean; change: Change; onTransfer: (person: ShareCandidate) => void;
+function SharePanel({ sharing, name, busy, change, onTransfer, onPublish }: {
+  sharing: FileSharing; name: string; busy: boolean; change: Change; onTransfer: (person: ShareCandidate) => void; onPublish: () => void;
 }) {
   const { kind, id, canManage, canInvite, general, candidates, from } = sharing;
   const outsideRole = (next: ShareRole): ShareRole => sharing.outsideRole === "viewer" ? "viewer" : next;
@@ -301,6 +307,7 @@ function SharePanel({ sharing, name, busy, change, onTransfer }: {
         onChange={(access) => void change(() => setGeneralAccess(kind, id, access))}
         options={[{ value: "restricted", label: "No access", description: "Restricted to the people added", icon: <HiOutlineLockClosed /> }, ...ROLE_OPTIONS]} />
     </div>}
+    {canManage && !from && <PublishBar kind={kind} id={id} onPublish={onPublish} />}
     <div className="flex flex-wrap items-center gap-1 border-t border-white/10 px-2 py-1.5">
       <button type="button" onClick={() => void copyLink()} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-gray-300 hover:bg-white/10 hover:text-white">
         <HiOutlineLink aria-hidden="true" className="h-3.5 w-3.5" />Copy link
@@ -313,6 +320,29 @@ function SharePanel({ sharing, name, busy, change, onTransfer }: {
     </div>
     {menu}
   </>;
+}
+
+/** Beyond sharing: a copy for everyone on the platform. The panel stays usable while, or if, its state cannot be read. */
+function PublishBar({ kind, id, onPublish }: { kind: ShareKind; id: string; onPublish: () => void }) {
+  const [state, setState] = useState<PublicationState | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetchPublication(kind, id).then((loaded) => { if (active) setState(loaded); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [kind, id]);
+  const published = state?.publication;
+  return <div className="flex flex-wrap items-center gap-3 border-t border-white/10 px-3 py-2">
+    <span aria-hidden="true" className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${published ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300" : "border-white/10 bg-white/[0.04] text-gray-300"}`}>
+      <HiOutlineGlobeAlt className="h-4 w-4" />
+    </span>
+    <span className="min-w-0 flex-1">
+      <span className="block truncate text-sm text-gray-200">{published ? `Published as “${published.title}”` : "Publish on the platform"}</span>
+      <span className={`block text-[11px] ${state?.outdated ? "text-amber-200" : "text-gray-500"}`}>
+        {!published ? "Offer a copy to every user, with a title and a description." : state?.outdated ? "The file changed since: update it to offer this version." : usesText(published.uses)}
+      </span>
+    </span>
+    <Button size="sm" variant="secondary" onClick={onPublish}>{published ? "Manage…" : "Publish…"}</Button>
+  </div>;
 }
 
 const plural = (count: number): string => `${count} member${count === 1 ? "" : "s"}`;

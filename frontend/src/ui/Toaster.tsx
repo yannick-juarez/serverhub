@@ -39,7 +39,9 @@ function ToastPill({ toast, leaving, onDismiss }: { toast: ToastRecord; leaving:
     <div role={toast.status === "error" ? "alert" : "status"} aria-live={toast.status === "error" ? "assertive" : "polite"}
       onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}
       className={`pointer-events-auto flex max-w-[min(100%,40rem)] items-center gap-2 rounded-[22px] border border-white/10 bg-zinc-950/90 py-1.5 pl-3 text-xs text-gray-200 shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-md ${toast.action || toast.status !== "loading" ? "pr-1.5" : "pr-3"} ${leaving ? "toast-out" : "toast-in"}`}>
-      <StatusIcon status={toast.status} />
+      {toast.color
+        ? <span aria-hidden="true" className="mx-0.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: toast.color }} />
+        : <StatusIcon status={toast.status} />}
       <span className="min-w-0">
         <span className="line-clamp-3 break-words text-white">{toast.title}</span>
         {toast.description && <span className="line-clamp-3 break-words text-[11px] text-gray-400">{toast.description}</span>}

@@ -5,9 +5,9 @@ import { resolveSession } from '../modules/auth/auth.service';
 
 /** Pages open to everyone. Vite builds them from index.html, apart from the platform (app.html). */
 const PUBLIC_PAGES = new Set(['/landing', '/login', '/signup', '/forgot-password']);
-/** Links sent by email. An invitation opens with or without an account: signed in, the platform shows it. */
+/** Links sent by email, and the page that signs the desktop app in. An invitation opens with or without an account: signed in, the platform shows it. */
 const INVITATION_PAGE = /^\/invite\/[\w-]+$/;
-const ACCOUNT_LINK = /^\/(reset|verify)\/[\w-]+$/;
+const ACCOUNT_LINK = /^\/(reset|verify|open-app)\/[\w-]+$/;
 const PUBLIC_ENTRY = 'index.html';
 const PLATFORM_ENTRY = 'app.html';
 

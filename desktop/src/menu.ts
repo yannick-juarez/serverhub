@@ -83,7 +83,7 @@ export function buildMenu(strings: Strings, actions: Actions): Menu {
 
 /** Right-click, where the platform does not open a menu of its own. */
 export function showContextMenu(contents: WebContents, params: ContextMenuParams, strings: Strings): void {
-  const { editFlags, linkURL, srcURL, mediaType, selectionText, misspelledWord } = params;
+  const { frame, editFlags, linkURL, srcURL, mediaType, selectionText, misspelledWord } = params;
   const groups: MenuItemConstructorOptions[][] = [];
   if (misspelledWord) {
     groups.push([
@@ -112,5 +112,7 @@ export function showContextMenu(contents: WebContents, params: ContextMenuParams
     groups.push([{ role: 'copy', label: strings.copy }]);
   }
   if (!groups.length) return;
-  Menu.buildFromTemplate(groups.flatMap((group, index) => (index ? [{ type: 'separator' as const }, ...group] : group))).popup();
+  Menu.buildFromTemplate(groups.flatMap((group, index) => (index ? [{ type: 'separator' as const }, ...group] : group)))
+    // With its frame, macOS adds its own items to a field: AutoFill (passwords, contacts), Writing Tools, Services.
+    .popup(frame && params.isEditable ? { frame } : {});
 }

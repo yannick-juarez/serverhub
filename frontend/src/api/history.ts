@@ -2,7 +2,7 @@ import { apiRequest } from "./http";
 
 /** Files whose changes are kept: graphs, documents of Notepad, table files. */
 export type HistoryKind = "graph" | "note" | "table";
-export type HistoryAction = "created" | "edited" | "renamed" | "ran" | "shared" | "unshared" | "access" | "owner";
+export type HistoryAction = "created" | "edited" | "renamed" | "ran" | "shared" | "unshared" | "access" | "owner" | "published" | "unpublished";
 export type HistoryEvent = {
   id: number; action: HistoryAction;
   detail: { from?: string; to?: string; targetType?: "user" | "group" | "email" | "environment"; targetId?: string; target?: string; role?: string; access?: string };

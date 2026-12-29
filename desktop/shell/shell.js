@@ -4,12 +4,14 @@ const [heading, text] = $('message').children;
 
 const label = (button, value) => { button.title = value; button.setAttribute('aria-label', value); };
 
-window.shell.onState(({ platform, strings, screen, slow, title, fullscreen, loading, canGoBack, canGoForward, notice }) => {
+window.shell.onState(({ platform, strings, screen, slow, title, banner, fullscreen, loading, canGoBack, canGoForward, notice }) => {
   const trouble = screen !== null && screen !== 'splash';
   document.documentElement.lang = strings.back === 'Back' ? 'en' : 'fr';
-  document.body.className = [platform, fullscreen && 'fullscreen', loading && 'loading', trouble ? 'trouble' : 'splash'].filter(Boolean).join(' ');
+  document.body.className = [platform, fullscreen && 'fullscreen', loading && 'loading', banner && 'banner', notice && 'noticed', trouble ? 'trouble' : 'splash'].filter(Boolean).join(' ');
 
-  $('title').textContent = title;
+  $('title').textContent = banner ? banner.label : title;
+  document.body.style.setProperty('--banner', banner?.background ?? '');
+  document.body.style.setProperty('--banner-text', banner?.foreground ?? '');
   $('back').disabled = !canGoBack;
   $('forward').disabled = !canGoForward;
   label($('menu'), strings.menu);

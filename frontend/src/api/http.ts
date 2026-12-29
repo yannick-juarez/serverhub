@@ -20,7 +20,7 @@ export const READ_ONLY_REFUSED_EVENT = "serverhub:read-only-refused";
 const ENVIRONMENT_ACCESS_CODES = new Set(["ENVIRONMENT_NOT_FOUND", "ENVIRONMENT_FORBIDDEN"]);
 
 /** Pages used without a session: a 401 there is an answer to show, not a session that ended. */
-const PUBLIC_PATHS = ["/login", "/landing", "/signup", "/forgot-password", "/reset/", "/verify/"];
+const PUBLIC_PATHS = ["/login", "/landing", "/signup", "/forgot-password", "/reset/", "/verify/", "/open-app/"];
 
 type RequestOptions = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";

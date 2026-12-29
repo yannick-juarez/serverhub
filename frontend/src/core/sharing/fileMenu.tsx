@@ -1,4 +1,4 @@
-import { HiOutlineArrowTopRightOnSquare, HiOutlineBuildingOffice2, HiOutlineLink, HiOutlineUserPlus } from "react-icons/hi2";
+import { HiOutlineArrowTopRightOnSquare, HiOutlineBuildingOffice2, HiOutlineGlobeAlt, HiOutlineLink, HiOutlineUserPlus } from "react-icons/hi2";
 import type { FileOrigin, FileRole, ShareKind } from "../../api/shares";
 import { copyText } from "../../ui/clipboard";
 import type { ContextMenuItems } from "../../ui/ContextMenu";
@@ -18,6 +18,7 @@ export function shareMenuItems({ kind, id, access, environmentId, toaster, open,
     from?.openable && { label: `Open in ${from.name}`, icon: <HiOutlineBuildingOffice2 />, title: "Switches to the environment it belongs to", onSelect: () => { window.location.assign(shareLink(kind, id, from.id)); } },
     { type: "separator" },
     { label: access === "owner" ? "Share…" : "See who has access…", icon: <HiOutlineUserPlus />, onSelect: () => { open(); requestShare(kind, id); } },
+    access === "owner" && { label: "Publish…", icon: <HiOutlineGlobeAlt />, title: "Offer a copy to every user of the platform", onSelect: () => { open(); requestShare(kind, id, "publish"); } },
     { label: "Copy link", icon: <HiOutlineLink />, onSelect: () => {
       copyText(link()).then(() => toaster.success("Link copied", { description: "It opens for the people who have access." }))
         .catch(() => toaster.error("The clipboard is not available"));

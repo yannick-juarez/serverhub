@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { HiOutlinePlus } from 'react-icons/hi2';
 import { useSearchParams } from 'react-router-dom';
-import { LuCopy, LuWorkflow, LuFileText, LuFileUp, LuFolder, LuFolderMinus, LuPanelLeftClose, LuPanelLeftOpen, LuPin, LuPinOff, LuStickyNote, LuTrash2, LuUsers } from 'react-icons/lu';
+import { LuCopy, LuWorkflow, LuFileText, LuFileUp, LuFolder, LuFolderMinus, LuGlobe, LuPanelLeftClose, LuPanelLeftOpen, LuPin, LuPinOff, LuStickyNote, LuTrash2, LuUsers } from 'react-icons/lu';
 import { ApiError } from '../../api/http';
 import {
   createNote, createNoteFolder, deleteNote, deleteNoteFolder, fetchNote, listNotes, renameNoteFolder, updateNote,
@@ -32,6 +32,7 @@ import { documentFromMarkdown, serializeDocument } from './document/model';
 import NoteEditor, { type EditorMode, type NoteEditorHandle } from './NoteEditor';
 import NoteList from './NoteList';
 import NotesSidebar from './NotesSidebar';
+import PublishedNotesDialog from './PublishedNotesDialog';
 import { describeAnyNote, formatListDate, isEmptyNote, matchesNoteSearch, sameScope, type NoteScope } from './model';
 
 /** The word processor is large: loaded with the first document, not with the list. */
@@ -74,6 +75,7 @@ export default function NotesPage() {
   const [folderToDelete, setFolderToDelete] = useState<NoteFolder | null>(null);
   const [noteToDelete, setNoteToDelete] = useState<Note | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [browsingPublished, setBrowsingPublished] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>();
   const editorRef = useRef<NoteEditorHandle>(null);
   const documentRef = useRef<DocumentEditorHandle>(null);
@@ -467,6 +469,7 @@ export default function NotesPage() {
     actions: locked ? [] : [
       { label: 'New document', icon: <HiOutlinePlus />, onSelect: () => void newNote() },
       { label: 'New diagram', icon: <LuWorkflow />, onSelect: () => void newNote({ kind: 'diagram' }) },
+      { label: 'Published documents', icon: <LuGlobe />, onSelect: () => setBrowsingPublished(true) },
     ],
   }), [pickerItems, selectedId, loading, error, refreshNotes, openNote, locked, newNote]);
   const selectedUnsaved = !!selected && bodyOf(selected) !== selected.body;
@@ -485,6 +488,7 @@ export default function NotesPage() {
         { name: 'New diagram', disabled: locked, action: () => void newNote({ kind: 'diagram' }) },
         { name: 'New Markdown note', disabled: locked, action: () => void newNote({ kind: 'text' }) },
         { name: 'New folder', shortcut: 'Ctrl+Shift+N', disabled: locked, action: () => setFolderForm({}) },
+        { name: 'New from a published document…', disabled: locked, action: () => setBrowsingPublished(true) },
         { name: 'Open Word, Markdown or text file…', disabled: locked || importing, action: () => importRef.current?.click() },
         { name: 'Download as PDF', disabled: !isDocument, action: command('pdf') },
         { name: 'Download as Word (.docx)', disabled: !isDocument, action: command('docx') },
@@ -553,6 +557,7 @@ export default function NotesPage() {
             action={readOnly ? undefined : <div className="flex flex-wrap justify-center gap-2">
               <Button onClick={() => void newNote()}><HiOutlinePlus aria-hidden="true" className="h-4 w-4" /> Create a document</Button>
               <Button variant="secondary" onClick={() => void newNote({ kind: 'diagram' })}><LuWorkflow aria-hidden="true" className="h-4 w-4" /> Draw a diagram</Button>
+              <Button variant="secondary" onClick={() => setBrowsingPublished(true)}><LuGlobe aria-hidden="true" className="h-4 w-4" /> Browse published documents</Button>
             </div>} /></div>
             : !error && <>
               {!hidesLibrary && <section aria-label={scopeTitle} className="flex h-80 min-h-0 w-full shrink-0 flex-col border-b border-white/10 pb-3 lg:h-auto lg:w-72 lg:border-b-0 lg:border-r lg:pb-0 xl:w-80">
@@ -596,6 +601,7 @@ export default function NotesPage() {
       </div>
     </main>
   </ScrollArea>
+    {browsingPublished && <PublishedNotesDialog onClose={() => setBrowsingPublished(false)} onUse={async (kind, body) => !!await newNote({ kind, body })} />}
     {folderForm && <FolderForm folder={folderForm.folder} onClose={() => setFolderForm(null)} onSave={async (name) => {
       if (folderForm.folder) {
         const renamed = await renameNoteFolder(folderForm.folder.id, name);
@@ -618,7 +624,7 @@ export default function NotesPage() {
         toaster.success(`Folder "${folderToDelete.name}" deleted.`);
       }} />}
     <ConfirmDialog open={!!noteToDelete} tone="danger" loading={deleting} title="Delete this item?"
-      description={noteToDelete ? `"${describeAnyNote(noteToDelete.kind, bodyOf(noteToDelete)).title}" will be deleted. This cannot be undone.` : ''}
+      description={noteToDelete ? `"${describeAnyNote(noteToDelete.kind, bodyOf(noteToDelete)).title}" will be deleted, and unpublished if you published it. This cannot be undone.` : ''}
       confirmLabel="Delete" onCancel={() => setNoteToDelete(null)} onConfirm={() => { if (noteToDelete) void removeNote(noteToDelete); }} />
   </>;
 }

@@ -23,7 +23,7 @@ test('only safe addresses leave the app', () => {
 test('the last page is reopened, except the ones that make no sense', () => {
   assert.equal(links.resumablePath(`${ORIGIN}/globe?map=x#y`, ORIGIN), '/globe?map=x#y');
   assert.equal(links.resumablePath(`${ORIGIN}/invites`, ORIGIN), '/invites');
-  for (const path of ['/login', '/landing', '/invite/abc', '/updating?returnTo=/']) assert.equal(links.resumablePath(ORIGIN + path, ORIGIN), null, path);
+  for (const path of ['/login', '/landing', '/invite/abc', '/signup', '/open-app/abc', '/updating?returnTo=/']) assert.equal(links.resumablePath(ORIGIN + path, ORIGIN), null, path);
   assert.equal(links.resumablePath('https://evil.com/files', ORIGIN), null);
 });
 
@@ -31,4 +31,15 @@ test('token expiry', () => {
   const token = `x.${Buffer.from(JSON.stringify({ exp: 1234 })).toString('base64url')}.y`;
   assert.equal(links.tokenExpiry(token), 1234);
   assert.equal(links.tokenExpiry('garbage'), null);
+});
+
+test('only pages of the platform are opened in the browser', () => {
+  assert.equal(links.browserUrl('/signup?app=abc', ORIGIN), `${ORIGIN}/signup?app=abc`);
+  for (const path of ['.evil.com/', '@evil.com/', 'https://evil.com', '/api/auth/login', '/x/../api/files', null, 3]) assert.equal(links.browserUrl(path, ORIGIN), null, String(path));
+});
+
+test('banners', () => {
+  const banner = { label: 'PRODUCTION', background: '#fb2c36', foreground: '#ffffff' };
+  assert.deepEqual(links.parseBanner({ ...banner, extra: 1 }), banner);
+  for (const wrong of [null, 'x', {}, { ...banner, label: 1 }, { ...banner, background: 'url(x)' }]) assert.equal(links.parseBanner(wrong), null);
 });

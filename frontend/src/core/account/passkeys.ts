@@ -1,9 +1,13 @@
 import { browserSupportsWebAuthn, startAuthentication, startRegistration, WebAuthnError } from "@simplewebauthn/browser";
 import { addPasskey, passkeyOptions, passkeySignIn, passkeySignInOptions, type Passkey, type Session } from "../../api/account";
+import { desktopApp } from "../desktopApp";
+
+/** The desktop app has no passkeys on macOS, which wants an app signed by an Apple developer, nor on Linux: the browser does it. */
+const missingInApp = Boolean(desktopApp) && !/Windows/.test(navigator.userAgent);
 
 /** Browsers only offer passkeys on HTTPS and localhost, and never for an IP address. */
 export const passkeysAvailable = (): boolean =>
-  browserSupportsWebAuthn() && window.isSecureContext && !/^[\d.]+$|^\[/.test(window.location.hostname);
+  !missingInApp && browserSupportsWebAuthn() && window.isSecureContext && !/^[\d.]+$|^\[/.test(window.location.hostname);
 
 /** The person closed the browser's dialog, or it timed out: nothing to report. */
 export const isPasskeyCancelled = (cause: unknown): boolean =>

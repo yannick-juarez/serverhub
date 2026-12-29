@@ -44,6 +44,21 @@ then `done`); others get the whole result at the end. Nodes run one at a time. T
 The running node has a white bar at the bottom of its header: how much is loaded for CSV files and for downloads whose
 server gives their size, otherwise (SQL, stores, mail…) a moving bar once the node takes over 0.4 s.
 
+## Templates and publishing
+
+The gallery at `/graph` and the *New graph* dialog list two kinds of templates (`gallery.ts`):
+
+- **By Polarstar**: `templates` of `model.ts`, part of the app, signed with the blue *Official* check.
+- **From the community**: graphs users published with *Share → Publish* (title, description, category). Every user of the platform
+  finds them, whatever their environment; using one makes a graph of their own. `GET /api/publications?kind=graph`, `POST /api/publications/:id/use`.
+
+A publication is a copy of the saved graph, made when its owner publishes or updates it (`GET|PUT|DELETE /api/shares/graph/:id/publication`),
+and it goes when the graph is deleted. `backend/src/modules/publications/publications.sanitize.ts` takes out what belongs to the environment
+(connections, accounts, folders, boards, agents…) and secrets (keys in addresses, headers other than `Accept` and the like), and turns
+*Active* and *Sync automatically* off. **A new field type naming something of the environment must be added to `OF_THE_ENVIRONMENT` there.**
+The person who published it, and administrators of the platform, can remove it. Notepad documents are published the same way
+(File → *New from a published document…*).
+
 ## Objects in orbit
 
 *Bind → Orbit* turns rows into objects in orbit: mean orbital elements (OMM: epoch, mean motion, eccentricity,

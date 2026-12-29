@@ -4,7 +4,7 @@ import { matches } from "../sharing/model";
 /** Left column of the panel: a kind of change, or one person (`person:<id>`). */
 export type HistoryView = "all" | "edits" | "names" | "runs" | "sharing" | `person:${string}`;
 const GROUPS: Record<"edits" | "names" | "runs" | "sharing", HistoryAction[]> = {
-  edits: ["created", "edited"], names: ["renamed"], runs: ["ran"], sharing: ["shared", "unshared", "access", "owner"],
+  edits: ["created", "edited"], names: ["renamed"], runs: ["ran"], sharing: ["shared", "unshared", "access", "owner", "published", "unpublished"],
 };
 export const UNKNOWN_ACTOR = "Someone";
 export const actorName = (event: HistoryEvent): string => event.actor?.displayName ?? UNKNOWN_ACTOR;
@@ -22,6 +22,8 @@ export function describeEvent({ action, detail, actor }: HistoryEvent): string {
     case "shared": return `shared it with ${detail.target ?? "someone"}`;
     case "unshared": return detail.targetType === "user" && detail.targetId === actor?.id ? "gave up their access" : `stopped sharing it with ${detail.target ?? "someone"}`;
     case "access": return detail.access === "restricted" ? "closed it to the environment" : "opened it to the environment";
+    case "published": return "published it for everyone on the platform";
+    case "unpublished": return "unpublished it";
     case "owner": return `made ${detail.target ?? "someone"} the owner`;
   }
 }

@@ -159,6 +159,24 @@ test('reset links work once, for the address they were sent to', async () => {
   await call(null, 'POST', '/auth/login', { username, password: 'brand new one' });
 });
 
+test('the browser signs the desktop app in, with a code only that app can use, once', async () => {
+  const session = await signUp(person('Desk', 'Top', 'desk@example.test'));
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  await call(null, 'POST', '/account/app-code', { challenge }, 401);
+  await call(session.token, 'POST', '/account/app-code', { challenge: 'short' }, 400);
+  const code = async () => (await call<{ code: string }>(session.token, 'POST', '/account/app-code', { challenge })).code;
+  const stolen = await code();
+  await call(null, 'POST', '/auth/app', { code: stolen, verifier: 'other' }, 400);
+  await call(null, 'POST', '/auth/app', { code: stolen, verifier }, 400);
+  await call(null, 'POST', '/auth/app', {}, 400);
+  const used = await code();
+  const opened = await call<Session>(null, 'POST', '/auth/app', { code: used, verifier });
+  assert.equal(opened.username, session.username);
+  await call(opened.token, 'GET', '/account');
+  await call(null, 'POST', '/auth/app', { code: used, verifier }, 400);
+});
+
 // ── Passkeys, with a device made of a P-256 key ──
 
 const cbor = (value: unknown): Buffer => {

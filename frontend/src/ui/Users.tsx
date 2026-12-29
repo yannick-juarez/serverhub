@@ -6,7 +6,7 @@ import { initialsOf } from './initials';
 import { useNearView } from './useNearView';
 import { UserAvatarShapeContext } from './userAvatarContext';
 
-export function UserAvatar({ name, photo, kind = 'person', size = 'sm' }: { name: string; photo?: string; kind?: 'person' | 'company'; size?: 'sm' | 'lg' | 'xl' }) {
+export function UserAvatar({ name, photo, kind = 'person', size = 'sm' }: { name: string; photo?: string; kind?: 'person' | 'company'; size?: 'xs' | 'sm' | 'lg' | 'xl' }) {
   const shape = useContext(UserAvatarShapeContext);
   const [failed, setFailed] = useState<string>();
   const ref = useRef<HTMLSpanElement>(null);
@@ -15,9 +15,9 @@ export function UserAvatar({ name, photo, kind = 'person', size = 'sm' }: { name
   const near = useNearView(ref, deferred);
   const shown = photo && photo !== failed && (near || !deferred);
   const initials = initialsOf(name);
-  const sizeClass = { sm: 'h-8 w-8 text-base', lg: 'h-12 w-12 text-lg', xl: 'h-32 w-32 text-4xl' }[size];
+  const sizeClass = { xs: 'h-5 w-5 text-[9px]', sm: 'h-8 w-8 text-base', lg: 'h-12 w-12 text-lg', xl: 'h-32 w-32 text-4xl' }[size];
   return <span ref={ref} aria-hidden="true" className={`inline-flex shrink-0 items-center justify-center overflow-hidden ${shape === 'round' ? 'rounded-full' : 'rounded'} border border-white/10 bg-white/5 font-medium text-neutral-300 ${sizeClass}`}>
-    {shown ? <img decoding="async" src={reducedImage(photo, size === 'xl' ? 512 : 128)} alt="" onError={() => setFailed(photo)} className="h-full w-full object-cover" /> : kind === 'company' ? <HiOutlineBuildingOffice2 className={size === 'xl' ? 'h-10 w-10' : 'h-4 w-4'} /> : initials}
+    {shown ? <img decoding="async" src={reducedImage(photo, size === 'xl' ? 512 : 128)} alt="" onError={() => setFailed(photo)} className="h-full w-full object-cover" /> : kind === 'company' ? <HiOutlineBuildingOffice2 className={size === 'xl' ? 'h-10 w-10' : size === 'xs' ? 'h-3 w-3' : 'h-4 w-4'} /> : initials}
   </span>;
 }
 export function UserCell({ name, subtitle, photo, kind = 'person' }: { name: string; subtitle?: string; photo?: string; kind?: 'person' | 'company' }) {

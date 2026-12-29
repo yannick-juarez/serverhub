@@ -696,6 +696,11 @@ npm run icons                         # redraws assets/ from the Polarstar mark
   opened again by itself as soon as the server answers.
 - **Session.** The login is kept after quitting until its token expires (`JWT_EXPIRES_IN`). The last page, the window's
   position and the zoom are restored.
+- **Banner.** The environment's banner is drawn in the title bar of the window, not in the page.
+- **Passkeys and passwords.** macOS only gives passkeys and password suggestions to apps signed by an Apple developer.
+  *Sign in with your browser* (and *Sign up in your browser*) goes through `/open-app/…` in the default browser, where both
+  work, and comes back by a `polarstar://` link with a single-use code: only an installed app receives it, not `npm start`.
+  In a field, right-click → *AutoFill* offers the passwords saved on the Mac.
 - **Links.** `polarstar://files?path=…` opens a page of the platform. Other sites open in the browser. Downloads go
   to the Downloads folder.
 - **Shortcuts.** The app menu (star button on Windows and Linux) must not use those of the platform's apps: see `src/menu.ts`.

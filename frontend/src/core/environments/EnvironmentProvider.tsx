@@ -8,8 +8,8 @@ import {
   ENVIRONMENT_ACCESS_LOST_EVENT,
   getActiveEnvironmentId,
   setActiveEnvironmentId,
-  type EnvironmentSwitchNotice,
 } from "./active";
+import { useToaster } from "../../ui/toaster-context";
 import { environmentNeutralPath } from "./storage";
 import { appAccess, canSet } from "./permissions";
 import { EnvironmentContext, type EnvironmentContextValue, type EnvironmentStatus } from "./context";
@@ -27,7 +27,16 @@ export function EnvironmentProvider({ children }: { children: ReactNode }) {
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => { adoptLinkedEnvironment(); return getActiveEnvironmentId(); });
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<EnvironmentSwitchNotice | null>(null);
+  const toaster = useToaster();
+  /** One id: switching again quickly replaces the toast instead of stacking another. */
+  const notifySwitch = useCallback(({ name, color }: Environment) => {
+    toaster.info(`You are now in ${name}`, {
+      id: "environment-switch",
+      description: "The displayed data belongs to this environment.",
+      color,
+      duration: NOTICE_DURATION_MS,
+    });
+  }, [toaster]);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
@@ -72,8 +81,8 @@ export function EnvironmentProvider({ children }: { children: ReactNode }) {
         : [...current, environment]
     ));
     setActiveId(environment.id);
-    setNotice({ name: environment.name, color: environment.color });
-  }, [leaveEnvironmentUrl]);
+    notifySwitch(environment);
+  }, [leaveEnvironmentUrl, notifySwitch]);
 
   // Load once a session token exists (also right after login, which navigates without reloading).
   const hasToken = Boolean(Cookies.get("token"));
@@ -116,17 +125,11 @@ export function EnvironmentProvider({ children }: { children: ReactNode }) {
       setStatus("loading");
       const list = await refresh();
       const fallback = pickActive(list);
-      if (fallback) setNotice({ name: fallback.name, color: fallback.color });
+      if (fallback) notifySwitch(fallback);
     };
     window.addEventListener(ENVIRONMENT_ACCESS_LOST_EVENT, onAccessLost);
     return () => window.removeEventListener(ENVIRONMENT_ACCESS_LOST_EVENT, onAccessLost);
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), NOTICE_DURATION_MS);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notifySwitch, refresh]);
 
   const active = useMemo(
     () => environments.find((environment) => environment.id === activeId) ?? null,
@@ -149,20 +152,6 @@ export function EnvironmentProvider({ children }: { children: ReactNode }) {
   return (
     <EnvironmentContext.Provider value={value}>
       {children}
-      {notice ? (
-        <div className="fixed bottom-6 left-1/2 z-[1500] -translate-x-1/2" role="status">
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="flex items-center gap-3 rounded-xl border border-white/15 bg-black/80 px-4 py-3 text-sm text-white shadow-2xl backdrop-blur-md"
-          >
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: notice.color }} />
-            <span>
-              You are now in <strong>{notice.name}</strong>. The displayed data belongs to this environment.
-            </span>
-          </button>
-        </div>
-      ) : null}
     </EnvironmentContext.Provider>
   );
 }

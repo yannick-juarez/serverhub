@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { connectWebSocket, disconnectWebSocket, onWebSocketMessage, type WsMessageEvent, type WsNewMessage } from "../api/websocket";
+import { desktopApp } from "../core/desktopApp";
 import type { ToastInput } from "./useToast";
 
 export type NotificationOptions = {
@@ -13,10 +14,6 @@ export type NotificationOptions = {
   onToastClickMessage?: (message: WsNewMessage) => void;
 };
 
-/** Provided by the desktop app (desktop/src/page-preload.ts), absent in a browser. */
-type DesktopBridge = { focus: () => void; notified: () => void };
-const desktop = (window as { polarstarDesktop?: DesktopBridge }).polarstarDesktop;
-
 const showNativeNotification = (title: string, body: string, onClick: () => void) => {
   if ("Notification" in window && Notification.permission === "granted") {
     try {
@@ -27,11 +24,11 @@ const showNativeNotification = (title: string, body: string, onClick: () => void
       });
       notification.onclick = () => {
         window.focus();
-        desktop?.focus();
+        desktopApp?.focus();
         onClick();
         notification.close();
       };
-      desktop?.notified();
+      desktopApp?.notified();
     } catch (error) {
       console.error("Failed to show notification:", error);
     }

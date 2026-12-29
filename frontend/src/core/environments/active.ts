@@ -38,5 +38,3 @@ export function environmentHeaders(): Record<string, string> {
   const id = getActiveEnvironmentId();
   return id ? { [ENVIRONMENT_HEADER]: id } : {};
 }
-
-export type EnvironmentSwitchNotice = { name: string; color: string };

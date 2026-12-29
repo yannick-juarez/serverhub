@@ -8,14 +8,20 @@ import { inviteByEmail, pendingInvitation, type SentInvitation } from '../enviro
 import { parseSender } from '../environments/invitations.routes';
 import { getGraph, setGraphOwner } from '../graphs/graphs.store';
 import { recipients } from '../mail/mail.send';
-import { ownerOfNote, setNoteOwner } from '../notes/notes.service';
+import { getNote, ownerOfNote, setNoteOwner } from '../notes/notes.service';
 import { recordEvent, type HistoryAction, type HistoryDetail } from '../history/history.service';
+import * as publications from '../publications/publications.service';
 import * as service from './shares.service';
 
-/** /api/shares/:kind/:id: who may open a file. */
-const FILES: Record<service.ShareKind, { owner: (environmentId: string, id: string) => string; setOwner: (environmentId: string, id: string, username: string) => void }> = {
-  graph: { owner: (environmentId, id) => getGraph(environmentId, id).created_by, setOwner: setGraphOwner },
-  note: { owner: ownerOfNote, setOwner: setNoteOwner },
+/** /api/shares/:kind/:id: who may open a file, and what is published of it. */
+const FILES: Record<service.ShareKind, {
+  owner: (environmentId: string, id: string) => string; setOwner: (environmentId: string, id: string, username: string) => void;
+  publicCopy: (file: service.SharedFile) => publications.PublicCopy;
+}> = {
+  graph: { owner: (environmentId, id) => getGraph(environmentId, id).created_by, setOwner: setGraphOwner,
+    publicCopy: ({ environmentId, id }) => publications.copyOfGraph(getGraph(environmentId, id)) },
+  note: { owner: ownerOfNote, setOwner: setNoteOwner,
+    publicCopy: ({ environmentId, owner, id }) => publications.copyOfNote(getNote(environmentId, owner, id)) },
 };
 
 const router = Router();
@@ -112,6 +118,34 @@ router.put('/:kind/:id/owner', asyncHandler((req, res) => {
     (username) => FILES[file.kind].setOwner(file.environmentId, file.id, username));
   record(req, file, 'owner', target('user', userId));
   sendIfOpen(req, res);
+}));
+
+// ── Publishing: a copy offered to every user of the platform ────────────────
+
+function ownFile(req: Request): service.SharedFile {
+  const file = fileOf(req);
+  const role = service.fileRoles(file.kind, reader(req)).roleOf(file.id, file.owner);
+  if (!role) throw new service.ShareError('File not found.', 404);
+  if (role !== 'owner') throw new service.ShareError('Only the owner can publish this file.', 403);
+  return file;
+}
+const sendPublication = (req: Request, res: Response, file: service.SharedFile): void => {
+  res.json({ success: true, data: publications.describePublication(file, FILES[file.kind].publicCopy(file), actor(req)) });
+};
+
+router.get('/:kind/:id/publication', asyncHandler((req, res) => { sendPublication(req, res, ownFile(req)); }));
+
+router.put('/:kind/:id/publication', asyncHandler((req, res) => {
+  const file = ownFile(req);
+  publications.publish(file, FILES[file.kind].publicCopy(file), publications.parsePublication(file.kind, req.body), actor(req).username);
+  record(req, file, 'published', {});
+  sendPublication(req, res, file);
+}));
+
+router.delete('/:kind/:id/publication', asyncHandler((req, res) => {
+  const file = ownFile(req);
+  if (publications.forgetPublication(file.kind, file.id)) record(req, file, 'unpublished', {});
+  sendPublication(req, res, file);
 }));
 
 /** Someone outside the environment: they join it, in its default group, and find the file there. */

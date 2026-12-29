@@ -35,6 +35,7 @@ import DateField from "../../ui/DateField";
 import PasswordField from "../../ui/PasswordField";
 import PhoneField from "../../ui/PhoneField";
 import SearchBar from "../../ui/SearchBar";
+import Publisher from "../../ui/Publisher";
 import { UserCell, UserDetails, UserRow } from "../../ui/Users";
 import { DatePickerDemos, PickerDemos, StatTileDemos } from "./PickerDemos";
 import { SectionTitle, Subtitle, Title } from "../../ui/Typography";
@@ -308,12 +309,13 @@ export default function UiLibraryPage() {
             <Showcase
               id="users"
               title="Users & profiles"
-              description="Neutral, compact profile rows with small square avatars and restrained detail surfaces. Optional checked/onCheckedChange props add an independent selection checkbox. Pass a photo data URL to display an image. This preview never creates an account or contact."
-              code={`import { UserCell, UserRow, UserDetails } from "../../ui/Users";\nimport PhoneField from "../../ui/PhoneField";\nimport DateField from "../../ui/DateField";\nimport AddressField from "../../ui/AddressField";\n\n<UserRow name="Demo profile" kind="person" selected={selected} onClick={select}\n  checked={checked} onCheckedChange={setChecked} />\n<UserDetails name="Demo company" kind="company" tags={["Partner"]}>...</UserDetails>\n<PhoneField value={phone} onChange={setPhone} />\n<DateField value={birthday} onChange={setBirthday} />\n<AddressField value={address} onChange={setAddress} />`}
+              description="Neutral, compact profile rows with small square avatars and restrained detail surfaces. Optional checked/onCheckedChange props add an independent selection checkbox. Pass a photo data URL to display an image. Publisher signs what is offered to the whole platform: a person, or Polarstar with its blue Official check (official prop), kept for what Polarstar makes. This preview never creates an account or contact."
+              code={`import { UserCell, UserRow, UserDetails } from "../../ui/Users";\nimport Publisher from "../../ui/Publisher";\nimport PhoneField from "../../ui/PhoneField";\nimport DateField from "../../ui/DateField";\nimport AddressField from "../../ui/AddressField";\n\n<UserRow name="Demo profile" kind="person" selected={selected} onClick={select}\n  checked={checked} onCheckedChange={setChecked} />\n<UserDetails name="Demo company" kind="company" tags={["Partner"]}>...</UserDetails>\n<Publisher official />\n<Publisher name="Demo profile" photo={photo} />\n<PhoneField value={phone} onChange={setPhone} />\n<DateField value={birthday} onChange={setBirthday} />\n<AddressField value={address} onChange={setAddress} />`}
             >
               <UserCell name="Demo profile" subtitle="Compact identity cell" />
               <UserRow name="Demo profile" kind="person" subtitle="Click to display / check to select" favorite selected={profileSelected}
                 checked={profileChecked} onCheckedChange={setProfileChecked} onClick={() => setProfileSelected((value) => !value)} />
+              <div className="flex flex-wrap gap-6"><Publisher official /><Publisher name="Demo profile" /></div>
               <UserDetails name="Demo company" kind="company" subtitle="Organisation profile" tags={["Partner", "Business"]}>
                 <p className="text-sm text-gray-400">Compose details with coordinates, addresses, notes and relationships.</p>
               </UserDetails>

@@ -1,12 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, shell, WebContentsView, type WebContents } from 'electron';
 import path from 'node:path';
 import { ConnectionMonitor, type Health } from './connection';
-import { isExternalUrl, isPlatformUrl, resumablePath } from './links';
+import { isExternalUrl, isPlatformUrl, resumablePath, type Banner } from './links';
 import { buildMenu, showContextMenu } from './menu';
 import { visibleBounds, type State } from './state';
 import type { Strings } from './strings';
 
 const BAR_HEIGHT = 32;
+const BAR_COLORS = { color: '#000000', symbolColor: '#d1d5db' };
 const SLOW_AFTER_MS = 8_000;
 const RESTORED_MS = 6_000;
 /** A page that breaks again this soon after being reloaded would reload forever: show it as broken. */
@@ -32,6 +33,7 @@ export class MainWindow {
   /** Address to load again once the platform answers; null when the current page loaded. */
   private failedUrl: string | null = null;
   private restored = false;
+  private banner: Banner | null = null;
   private slow = false;
   private htmlFullscreen = false;
   private closing = false;
@@ -50,7 +52,7 @@ export class MainWindow {
       icon: mac ? undefined : path.join(root, 'assets', 'icon.png'),
       titleBarStyle: mac ? 'hiddenInset' : 'hidden',
       trafficLightPosition: { x: 12, y: 9 },
-      titleBarOverlay: mac ? true : { color: '#000000', symbolColor: '#d1d5db', height: BAR_HEIGHT },
+      titleBarOverlay: mac ? true : { ...BAR_COLORS, height: BAR_HEIGHT },
       webPreferences: { preload: path.join(__dirname, 'shell-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     this.view = new WebContentsView({ webPreferences: pagePreferences });
@@ -95,6 +97,17 @@ export class MainWindow {
     return contents === this.page;
   }
 
+  /** The environment's banner, asked by the page. */
+  setBanner(banner: Banner | null): void {
+    this.banner = banner;
+    this.render();
+  }
+
+  /** The banner while the page it belongs to is visible. */
+  private get shownBanner(): Banner | null {
+    return this.screen === null ? this.banner : null;
+  }
+
   /** After a wake-up, or when the system reports a network change. */
   checkConnection(): void {
     void this.monitor.retryNow();
@@ -134,6 +147,7 @@ export class MainWindow {
       this.slowTimer = setTimeout(() => { this.slow = true; this.render(); }, SLOW_AFTER_MS);
     });
     page.on('did-navigate', (_event, url, status) => {
+      this.banner = null; // the new page asks for its own
       if (status >= 500) this.fail(url, 'maintenance');
       else this.remember(url);
     });
@@ -352,8 +366,8 @@ export class MainWindow {
   private layout(): void {
     if (this.window.isDestroyed()) return;
     const { width, height } = this.window.getContentBounds();
-    // In full screen the bar only comes back to report a problem.
-    const hidden = this.htmlFullscreen || (this.window.isFullScreen() && this.monitor.health === 'online' && !this.restored);
+    // In full screen the bar only stays for a banner, or comes back to report a problem.
+    const hidden = this.htmlFullscreen || (this.window.isFullScreen() && this.monitor.health === 'online' && !this.restored && !this.shownBanner);
     const top = hidden ? 0 : BAR_HEIGHT;
     this.view.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
     this.sendState();
@@ -363,13 +377,22 @@ export class MainWindow {
     this.layout();
   }
 
+  /** Behind the window buttons on Windows and Linux, which the system draws. */
+  private barColor = BAR_COLORS.color;
+
   private sendState(): void {
     if (this.page.isDestroyed() || this.window.webContents.isDestroyed()) return;
     const title = this.screen === null ? this.page.getTitle() : '';
     this.window.setTitle(title || 'Polarstar');
+    const banner = this.shownBanner;
+    const barColor = banner?.background ?? BAR_COLORS.color;
+    if (process.platform !== 'darwin' && barColor !== this.barColor) {
+      this.barColor = barColor;
+      this.window.setTitleBarOverlay(banner ? { color: banner.background, symbolColor: banner.foreground } : BAR_COLORS);
+    }
     this.window.webContents.send('shell:state', {
       platform: process.platform, strings: this.strings, screen: this.screen, slow: this.slow,
-      title: title || 'Polarstar', fullscreen: this.window.isFullScreen(),
+      title: title || 'Polarstar', banner, fullscreen: this.window.isFullScreen(),
       loading: this.page.isLoadingMainFrame(),
       canGoBack: this.page.navigationHistory.canGoBack(), canGoForward: this.page.navigationHistory.canGoForward(),
       notice: this.screen !== null ? null : this.monitor.health !== 'online' ? this.monitor.health : this.restored ? 'restored' : null,

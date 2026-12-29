@@ -16,6 +16,7 @@ import {
   applyGraphOutput, createGraph, deleteGraph, exportGraphNode, fetchGraph, fetchGraphCatalog, fetchGraphRuns, fetchGraphs, executeGraph, openTaskBoardGraph, stopGraph, testGraphAgent, runGraph, runGraphFileAction, updateGraph,
   type ApplyResult, type FileActionInput, type Graph, type GraphCatalog, type GraphDocument, type GraphNode, type GraphSummary, type NodeDefinition, type RunProgress, type RunResult, type ZoneDirection,
 } from "../../api/graphs";
+import { listPublications } from "../../api/publications";
 import { fetchInterfaceFiles } from "../../api/upload";
 import { useEnvironments } from "../../core/environments/context";
 import useDocumentTitle from "../../hooks/useDocumentTitle";
@@ -31,6 +32,7 @@ import { useAppHeader } from "../../components/Header/appHeader";
 import ScrollArea from "../../ui/ScrollArea";
 import Toggle from "../../ui/Toggle";
 import SearchBar from "../../ui/SearchBar";
+import SegmentedControl from "../../ui/SegmentedControl";
 import { SectionTitle } from "../../ui/Typography";
 import Button from "../../ui/Button";
 import ConfirmDialog from "../../ui/ConfirmDialog";
@@ -44,7 +46,9 @@ import GraphCanvas, { type PaletteRequest, type View } from "./GraphCanvas";
 import {
   COPY_OFFSET, annotationIcons, annotationLabels, copyItems, duplicateItems, emptySelection, isBold, newAnnotation, pasteItems, removeItems, selectAnnotations, selectNodes, updateAnnotation, type AnnotationTool, type Clip, type Selection,
 } from "./annotations";
+import { byPublisher, communityItem, mainKind, officialItems, type GalleryItem, type PublisherFilter } from "./gallery";
 import { GraphOutputIcon, NodeIcon } from "./icons";
+import TemplateCard, { PublisherOf, TemplateDetails } from "./TemplateCard";
 import Inspector, { type Lookups } from "./Inspector";
 import { arrange, boundsOf, boxesOf, detectDirection, layoutSignature, measureCanvas, nudge, selectedRoots, tidy, zoneAround, type Arrangement } from "./layout";
 import { AnnotationPanel, SelectionPanel } from "./LayoutPanels";
@@ -53,8 +57,8 @@ import NodePalette from "./NodePalette";
 import PreviewPanel from "./PreviewPanel";
 import SaveAsDialog from "./SaveAsDialog";
 import {
-  GRID, NODE_WIDTH, canvasPointer, compatiblePin, connect, definitionsOf, logicSignature, newNode, record, redo, snap, inCategory, staleNodes, templateCategories, templates, textMatcher, toCsv, type TemplateFilter, undo,
-  upstreamColumns, type Definitions, type History, type Template,
+  GRID, NODE_WIDTH, canvasPointer, compatiblePin, connect, definitionsOf, logicSignature, newNode, record, redo, snap, inCategory, staleNodes, templateCategories, textMatcher, toCsv, type TemplateFilter, undo,
+  upstreamColumns, type Definitions, type History,
   adapters, insertBetween, pinColors, realActions,
   chooseApis, nodeTheme, configValue, formatSize, outputLink,
 } from "./model";
@@ -114,8 +118,23 @@ function GraphApp() {
   const [listError, setListError] = useState("");
   const [lookups, setLookups] = useState<Lookups>(emptyLookups);
   const [lookupsReady, setLookupsReady] = useState(false);
+  // Shared by the gallery and the New graph dialog. Until the sources are read, none counts as missing.
+  const [showUnavailable, setShowUnavailableState] = useState(() => localStorage.getItem(SHOW_UNAVAILABLE_KEY) !== "off");
+  const setShowUnavailable = (next: boolean) => { setShowUnavailableState(next); localStorage.setItem(SHOW_UNAVAILABLE_KEY, next ? "on" : "off"); };
+  const missingFor = (kinds: string[]) => lookupsReady ? missingSources(kinds, lookups) : [];
+  const availability: Availability = { showUnavailable, setShowUnavailable, missingFor };
   const [creating, setCreating] = useState(false);
   const [createTemplate, setCreateTemplate] = useState<string | undefined>();
+  // Templates published by users of the platform, read again each time the gallery or the New graph dialog shows.
+  const [published, setPublished] = useState<GalleryItem[] | null>(null);
+  const [publishedError, setPublishedError] = useState(false);
+  const loadPublished = useCallback(() => {
+    if (readOnly) return;
+    listPublications("graph").then((items) => { setPublished(items.map(communityItem)); setPublishedError(false); }).catch(() => setPublishedError(true));
+  }, [readOnly]);
+  const browsing = !graphId || creating;
+  useEffect(() => { if (browsing) loadPublished(); }, [browsing, loadPublished]);
+  const items = useMemo(() => [...published ?? [], ...officialItems], [published]);
 
   const loadGraphs = useCallback(async () => {
     try { setGraphs(await fetchGraphs()); setListError(""); }
@@ -168,8 +187,8 @@ function GraphApp() {
     navigate(`/graph/${graph.id}${model ? `?node=${encodeURIComponent(model.id)}` : ""}`);
   };
   const create = async (name: string, templateId: string) => {
-    const template = templates.find((item) => item.id === templateId) ?? templates[0];
-    await createFrom(name, template.id === "empty" ? "" : template.description, template.build());
+    const template = items.find((item) => item.id === templateId);
+    await createFrom(name, template?.description ?? "", template ? await template.load() : { nodes: [], edges: [] });
   };
   const openNew = useCallback((template?: string) => {
     if (readOnly) { toaster.warning("Your group can only look at graphs here"); return; }
@@ -181,7 +200,7 @@ function GraphApp() {
   const linkedTemplate = searchParams.get("template");
   useEffect(() => {
     if (!linkedTemplate) return;
-    if (templates.some((item) => item.id === linkedTemplate)) openNew(linkedTemplate);
+    if (officialItems.some((item) => item.id === linkedTemplate)) openNew(linkedTemplate);
     setSearchParams({}, { replace: true });
   }, [linkedTemplate, openNew, setSearchParams]);
 
@@ -328,13 +347,13 @@ function GraphApp() {
           ? <div className="m-auto p-6"><EmptyState title="Graph unavailable" description={catalogError}
             action={<Button variant="secondary" onClick={loadCatalog}>Retry</Button>} /></div>
           : graphId || reopening ? <GraphLoading />
-          : <Welcome readOnly={readOnly} definitions={definitions} lookups={lookups} lookupsReady={lookupsReady} graphs={graphs} onOpen={(id) => navigate(`/graph/${id}`)} onNew={openNew} onCreate={createFrom} />}
+          : <Welcome readOnly={readOnly} items={items} published={published} publishedError={publishedError} onReloadPublished={loadPublished} definitions={definitions} availability={availability} graphs={graphs} onOpen={(id) => navigate(`/graph/${id}`)} onNew={openNew} onCreate={createFrom} />}
       </main>
     </div>
-    <NewGraphModal open={creating} initialTemplate={createTemplate} onClose={() => setCreating(false)} onCreate={create} />
+    <NewGraphModal open={creating} items={items} availability={availability} initialTemplate={createTemplate} onClose={() => setCreating(false)} onCreate={create} />
     <RenameDialog open={!!renaming} title="Rename graph" name={renaming?.name ?? ""} maxLength={100} onRename={rename} onClose={() => setRenaming(null)} />
     <ConfirmDialog open={!!deleting} tone="danger" title="Delete this graph?" confirmLabel="Delete graph" loading={removing}
-      description={`Delete "${deleting?.name ?? ""}"? Contacts, events and files it already synced stay where they are.`}
+      description={`Delete "${deleting?.name ?? ""}"? Contacts, events and files it already synced stay where they are. If you published it, it leaves the templates too.`}
       onCancel={() => setDeleting(null)} onConfirm={() => { void remove(); }} />
   </div>;
 }
@@ -374,31 +393,34 @@ const sourceAvailability = (kind: string, lookups: Lookups) => ({
 const missingSources = (kinds: string[], lookups: Lookups) =>
   [...new Set(kinds)].map((kind) => sourceAvailability(kind, lookups)).filter((item) => item && item.count === 0).map((item) => item!.label);
 
-/** Shown when no graph is open: quick starts and templates, created in one click (like New, without the dialog). */
-function Welcome({ readOnly, definitions, lookups, lookupsReady, graphs, onOpen, onNew, onCreate }: {
+/** Whether templates and quick starts whose source is missing are listed, and the sources each one lacks. */
+type Availability = { showUnavailable: boolean; setShowUnavailable: (next: boolean) => void; missingFor: (kinds: string[]) => string[] };
+
+/** Shown when no graph is open: quick starts, templates of Polarstar and those users published, like a marketplace. */
+function Welcome({ readOnly, items, published, publishedError, onReloadPublished, definitions, availability: { showUnavailable, setShowUnavailable, missingFor }, graphs, onOpen, onNew, onCreate }: {
   readOnly: boolean;
-  definitions: Definitions; lookups: Lookups; /** Before that, no source counts as missing. */ lookupsReady: boolean; graphs: GraphSummary[] | null; onOpen: (id: string) => void; onNew: (template?: string) => void;
+  items: GalleryItem[]; /** Null until they are read. */ published: GalleryItem[] | null; publishedError: boolean; onReloadPublished: () => void;
+  definitions: Definitions; availability: Availability; graphs: GraphSummary[] | null; onOpen: (id: string) => void; onNew: (template?: string) => void;
   onCreate: (name: string, description: string, document: GraphDocument) => Promise<void>;
 }) {
   const toaster = useToaster();
   const [busy, setBusy] = useState<string | null>(null);
-  const run = async (id: string, name: string, description: string, document: GraphDocument) => {
+  const run = async (id: string, name: string, description: string, load: () => Promise<GraphDocument>) => {
     if (busy) return;
     setBusy(id);
-    try { await onCreate(name, description, document); }
+    try { await onCreate(name, description, await load()); }
     catch (reason) { toaster.error("Unable to create the graph", { description: reason instanceof Error ? reason.message : undefined }); setBusy(null); }
   };
   const quickStart = (item: QuickStart) => {
     const definition = item.kind ? definitions.get(item.kind) : undefined;
     const document: GraphDocument = { nodes: definition ? [newNode(definition, 0, 0)] : [], edges: [] };
-    void run(item.id, item.id === "empty" ? "Untitled graph" : `${definition?.label ?? item.name} graph`, "", document);
+    void run(item.id, item.id === "empty" ? "Untitled graph" : `${definition?.label ?? item.name} graph`, "", async () => document);
   };
-  const createFromTemplate = (item: Template) => void run(item.id, item.name, item.description, item.build());
+  const createFromTemplate = (item: GalleryItem) => void run(item.id, item.name, item.description, item.load);
+  const [details, setDetails] = useState<GalleryItem | null>(null);
+  const [publisher, setPublisher] = useState<PublisherFilter>("all");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TemplateFilter>("all");
-  const [showUnavailable, setShowUnavailableState] = useState(() => localStorage.getItem(SHOW_UNAVAILABLE_KEY) !== "off");
-  const setShowUnavailable = (next: boolean) => { setShowUnavailableState(next); localStorage.setItem(SHOW_UNAVAILABLE_KEY, next ? "on" : "off"); };
-  const missingFor = (kinds: string[]) => lookupsReady ? missingSources(kinds, lookups) : [];
   const filtering = Boolean(query.trim()) || filter !== "all";
   // Recently opened graphs first, then the most recently edited ones.
   const ordered = useMemo(() => {
@@ -413,18 +435,48 @@ function Welcome({ readOnly, definitions, lookups, lookupsReady, graphs, onOpen,
     const labels = (kinds: string[]) => kinds.map((kind) => definitions.get(kind)?.label ?? "");
     return {
       graphs: ordered.filter((graph) => matches(graph.name, graph.description, ...labels(graph.outputs.map((output) => `output.${output}`)))),
-      templates: readOnly ? [] : templates.filter((item) => item.category !== "blank" && matches(item.name, item.description,
-        templateCategories.find((category) => category.id === item.category)?.label ?? "", ...labels(item.build().nodes.map((node) => node.kind)))),
+      templates: readOnly ? [] : items.filter((item) => matches(item.name, item.description, item.publication?.publisher.displayName ?? "Polarstar official",
+        templateCategories.find((category) => category.id === item.category)?.label ?? "", ...labels(item.kinds))),
     };
-  }, [query, ordered, definitions, readOnly]);
+  }, [query, ordered, definitions, readOnly, items]);
   const graphsIn = (category: TemplateFilter) => found.graphs.filter((graph) => inCategory(category, graph.outputs));
   // Templates and quick starts whose source this environment does not have can be hidden; graphs already made always show.
-  const usableTemplates = showUnavailable ? found.templates : found.templates.filter((item) => !missingFor(item.build().nodes.map((node) => node.kind)).length);
+  const fromPublisher = found.templates.filter((item) => byPublisher(item, publisher));
+  const usableTemplates = showUnavailable ? fromPublisher : fromPublisher.filter((item) => !missingFor(item.kinds).length);
   const shownQuickStarts = showUnavailable ? quickStarts : quickStarts.filter((item) => !item.kind || !missingFor([item.kind]).length);
   const templatesIn = (category: TemplateFilter) => usableTemplates.filter((item) => category === "all" || item.category === category);
-  const shownGraphs = filtering ? graphsIn(filter) : ordered.slice(0, 8);
+  // Recent stays above the search, which must not move while typing; the graphs it finds show below it.
+  const recentGraphs = ordered.slice(0, 8);
+  const foundGraphs = filtering ? graphsIn(filter) : [];
   const shownTemplates = templatesIn(filter);
   const categories: { id: TemplateFilter; label: string }[] = [{ id: "all", label: "All" }, ...templateCategories];
+
+  const graphSection = (id: string, title: string, items: GraphSummary[]) => items.length > 0 && <section aria-labelledby={id}>
+    <SectionTitle as="h3" id={id} className="mb-1.5">{title}</SectionTitle>
+    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      {items.map((graph) => {
+        const output = graph.outputs[0] ? `output.${graph.outputs[0]}` : "graph";
+        return <button key={graph.id} type="button" onClick={() => onOpen(graph.id)} title={graph.description || undefined}
+          className="group flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.03] p-3 text-left transition hover:border-white/20 hover:bg-white/[0.06]">
+          <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${nodeTheme(output).tile}`}>
+            <GraphOutputIcon outputs={graph.outputs} />
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-medium">{graph.name}</span>
+            <span className="block truncate text-[11px] text-gray-500">{graph.nodeCount} nodes · {timeAgo(graph.updated_at)}</span>
+          </span>
+        </button>;
+      })}
+    </div>
+  </section>;
+
+  const templateSection = (id: string, title: string, listed: GalleryItem[]) => listed.length > 0 && <section aria-labelledby={id}>
+    <SectionTitle as="h3" id={id} className="mb-1.5">{title}</SectionTitle>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {listed.map((item) => <TemplateCard key={item.id} item={item} definitions={definitions} missing={missingFor(item.kinds)} busy={busy === item.id} disabled={Boolean(busy)}
+        onSelect={() => { if (item.publication) setDetails(item); else createFromTemplate(item); }} onName={() => onNew(item.id)} />)}
+    </div>
+  </section>;
 
   return <ScrollArea label="Graph gallery" className="h-full" contentClassName="mx-auto w-full max-w-6xl space-y-8 px-6 py-10" inertia={false}>
       <header className="flex flex-wrap items-start gap-4">
@@ -440,6 +492,8 @@ function Welcome({ readOnly, definitions, lookups, lookupsReady, graphs, onOpen,
         {!readOnly && <Button onClick={() => onNew()}><LuPlus className="h-4 w-4" />New graph…</Button>}
       </header>
 
+      {graphSection("graph-recent", "Recent", recentGraphs)}
+
       <div className="space-y-3">
         <SearchBar label="Search graphs and templates" placeholder="Search graphs and templates…" value={query}
           onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setQuery(""); }} />
@@ -453,28 +507,15 @@ function Welcome({ readOnly, definitions, lookups, lookupsReady, graphs, onOpen,
               </button>;
             })}
           </div>
-          {!readOnly && <Toggle label="Show unavailable" checked={showUnavailable} onChange={setShowUnavailable} className="shrink-0 py-0.5" />}
+          {!readOnly && <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <SegmentedControl<PublisherFilter> label="Published by" hideLabel value={publisher} onChange={setPublisher}
+              options={[{ value: "all", label: "Everyone" }, { value: "official", label: "Polarstar" }, { value: "community", label: "Community" }]} />
+            <Toggle label="Show unavailable" checked={showUnavailable} onChange={setShowUnavailable} className="shrink-0 py-0.5" />
+          </div>}
         </div>
       </div>
 
-      {shownGraphs.length > 0 && <section aria-labelledby="graph-recent">
-        <SectionTitle as="h3" id="graph-recent" className="mb-1.5">{filtering ? "Your graphs" : "Recent"}</SectionTitle>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          {shownGraphs.map((graph) => {
-            const output = graph.outputs[0] ? `output.${graph.outputs[0]}` : "graph";
-            return <button key={graph.id} type="button" onClick={() => onOpen(graph.id)} title={graph.description || undefined}
-              className="group flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.03] p-3 text-left transition hover:border-white/20 hover:bg-white/[0.06]">
-              <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${nodeTheme(output).tile}`}>
-                <GraphOutputIcon outputs={graph.outputs} />
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-sm font-medium">{graph.name}</span>
-                <span className="block truncate text-[11px] text-gray-500">{graph.nodeCount} nodes · {timeAgo(graph.updated_at)}</span>
-              </span>
-            </button>;
-          })}
-        </div>
-      </section>}
+      {graphSection("graph-found", "Your graphs", foundGraphs)}
 
       {!filtering && !readOnly && <section aria-labelledby="graph-quick-start">
         <SectionTitle as="h3" id="graph-quick-start" className="mb-1.5">Quick start</SectionTitle>
@@ -499,50 +540,19 @@ function Welcome({ readOnly, definitions, lookups, lookupsReady, graphs, onOpen,
         </div>
       </section>}
 
-      {shownTemplates.length > 0 && <section aria-labelledby="graph-templates">
-        <div className="mb-1.5 flex items-baseline gap-3">
-          <SectionTitle as="h3" id="graph-templates" className="flex-1">Templates</SectionTitle>
-          <span className="text-[11px] text-gray-500">Click to create · <button type="button" onClick={() => onNew("contacts")} className="text-gray-300 underline-offset-2 hover:underline">name it first</button></span>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {shownTemplates.map((item) => {
-            const document = item.build();
-            const steps = [...document.nodes].sort((a, b) => a.x - b.x || a.y - b.y);
-            const output = steps.find((node) => node.kind.startsWith("output."))?.kind ?? (item.category === "tasks" ? "output.tasks" : "graph");
-            const missing = missingFor(steps.map((node) => node.kind));
-            return <div key={item.id} className="group relative flex flex-col rounded-xl border border-white/10 bg-white/[0.03] transition hover:border-white/20 hover:bg-white/[0.06]">
-              <button type="button" disabled={Boolean(busy)} onClick={() => createFromTemplate(item)} aria-label={`Create from template: ${item.name}`}
-                className="flex flex-1 flex-col gap-3 p-4 text-left disabled:cursor-not-allowed disabled:opacity-60">
-                <span className="flex items-center gap-3">
-                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${nodeTheme(output).tile}`}>
-                    {busy === item.id ? <LuLoader className="h-4 w-4 animate-spin" /> : <NodeIcon kind={output} className="h-4 w-4" />}
-                  </span>
-                  <span className="min-w-0 text-sm font-semibold">{item.name}</span>
-                </span>
-                <span className="text-xs text-gray-400">{item.description}</span>
-                <span aria-hidden="true" className="mt-auto flex flex-wrap items-center gap-1">
-                  {steps.map((node, index) => <span key={node.id} className="flex items-center gap-1">
-                    {index > 0 && <LuChevronRight className="h-3 w-3 text-gray-600" />}
-                    <span title={definitions.get(node.kind)?.label ?? node.kind} className={`flex h-6 w-6 items-center justify-center rounded border ${nodeTheme(node.kind).tile}`}>
-                      <NodeIcon kind={node.kind} className="h-3 w-3" />
-                    </span>
-                  </span>)}
-                </span>
-                {missing.length > 0 && <span className="text-[11px] text-amber-300/80">Needs {missing.join(" and ")} — add it in Sources.</span>}
-              </button>
-              <button type="button" onClick={() => onNew(item.id)} title="Name it before creating" aria-label={`Name and create: ${item.name}`}
-                className="absolute right-2 top-2 rounded-md p-1.5 text-gray-500 opacity-0 transition hover:bg-white/10 hover:text-white focus:opacity-100 group-hover:opacity-100">
-                <LuPencil className="h-3.5 w-3.5" />
-              </button>
-            </div>;
-          })}
-        </div>
-      </section>}
+      {!readOnly && templateSection("graph-community", "From the community", shownTemplates.filter((item) => item.publication))}
+      {!readOnly && !filtering && publisher !== "official" && published !== null && !published.length && <p className="rounded-lg border border-dashed border-white/15 bg-white/[0.03] px-4 py-3 text-xs text-gray-400">
+        <span className="font-medium text-gray-200">No community template yet.</span> Open one of your graphs, then Share → Publish, to offer it to every user of the platform.
+      </p>}
+      {!readOnly && publishedError && publisher !== "official" && <p role="alert" className="text-xs text-amber-200">The community templates could not be loaded. <button type="button" onClick={onReloadPublished} className="underline underline-offset-2">Retry</button></p>}
+      {!readOnly && templateSection("graph-templates", "By Polarstar", shownTemplates.filter((item) => !item.publication))}
+      {details?.publication && <TemplateDetails item={details} publication={details.publication} definitions={definitions} missing={missingFor(details.kinds)} busy={busy === details.id}
+        onClose={() => setDetails(null)} onUse={() => createFromTemplate(details)} onRemoved={() => { setDetails(null); onReloadPublished(); }} />}
 
-      {!shownGraphs.length && !shownTemplates.length && <div role="status" className="py-8 text-center text-sm text-gray-400">
+      {!(filtering ? foundGraphs : recentGraphs).length && !shownTemplates.length && <div role="status" className="py-8 text-center text-sm text-gray-400">
         <p>No graph or template found.</p>
-        {usableTemplates.length < found.templates.length && <p className="mt-1 text-xs text-gray-500">Templates that need a missing source are hidden: turn on “Show unavailable” to see them.</p>}
-        <button type="button" onClick={() => { setQuery(""); setFilter("all"); }} className="mt-2 text-gray-200 underline underline-offset-2">Clear search and filter</button>
+        {usableTemplates.length < fromPublisher.length && <p className="mt-1 text-xs text-gray-500">Templates that need a missing source are hidden: turn on “Show unavailable” to see them.</p>}
+        <button type="button" onClick={() => { setQuery(""); setFilter("all"); setPublisher("all"); }} className="mt-2 text-gray-200 underline underline-offset-2">Clear search and filter</button>
       </div>}
 
       <p className="text-[11px] text-gray-500">
@@ -553,29 +563,37 @@ function Welcome({ readOnly, definitions, lookups, lookupsReady, graphs, onOpen,
 }
 
 
-function NewGraphModal({ open, initialTemplate, onClose, onCreate }: {
-  open: boolean; initialTemplate?: string; onClose: () => void; onCreate: (name: string, template: string) => Promise<void>;
+function NewGraphModal({ open, items, availability: { showUnavailable, setShowUnavailable, missingFor }, initialTemplate, onClose, onCreate }: {
+  open: boolean; items: GalleryItem[]; availability: Availability; initialTemplate?: string; onClose: () => void; onCreate: (name: string, template: string) => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("contacts");
   const [filter, setFilter] = useState<TemplateFilter>("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Read when the dialog opens only: the list arriving later must not undo what was typed.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   useEffect(() => {
     if (!open) return;
-    const initial = templates.find((item) => item.id === initialTemplate);
+    const initial = itemsRef.current.find((item) => item.id === initialTemplate);
     setName(""); setTemplate(initial?.id ?? "contacts"); setError("");
-    setFilter(initial && initial.category !== "blank" ? initial.category : "all");
+    setFilter(initial?.category ?? "all");
   }, [open, initialTemplate]);
-  const listed = templates.filter((item) => item.category !== "blank" && (filter === "all" || item.category === filter));
-  const count = (category: TemplateFilter) => templates.filter((item) => item.category !== "blank" && (category === "all" || item.category === category)).length;
+  const missingOf = (item: GalleryItem) => missingFor(item.kinds);
+  // The template asked for (another app links to it) is listed even when its source is missing.
+  const usable = items.filter((item) => showUnavailable || item.id === initialTemplate || !missingOf(item).length);
+  const listed = usable.filter((item) => filter === "all" || item.category === filter);
+  const count = (category: TemplateFilter) => usable.filter((item) => category === "all" || item.category === category).length;
+  // Never create from a template that was hidden after being chosen.
+  const selected = usable.some((item) => item.id === template) ? template : "empty";
   const submit = async () => {
     setBusy(true); setError("");
-    try { await onCreate(name.trim() || templates.find((item) => item.id === template)?.name || "Untitled graph", template); }
+    try { await onCreate(name.trim() || items.find((item) => item.id === selected)?.name || "Untitled graph", selected); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to create the graph."); }
     finally { setBusy(false); }
   };
-  const option = (selected: boolean) => `flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition focus-within:ring-2 focus-within:ring-white/40 ${selected ? "border-white/60 bg-white/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"}`;
+  const option = (active: boolean) => `flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition focus-within:ring-2 focus-within:ring-white/40 ${active ? "border-white/60 bg-white/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"}`;
   const filters: { id: TemplateFilter; label: string }[] = [{ id: "all", label: "All templates" }, ...templateCategories];
   return <Modal open={open} title="New graph" size="lg" busy={busy} onClose={onClose}>
     <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
@@ -588,8 +606,8 @@ function NewGraphModal({ open, initialTemplate, onClose, onCreate }: {
         <legend className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-gray-400">Start from</legend>
         <div className="grid gap-3 sm:grid-cols-[13rem_minmax(0,1fr)]">
           <div className="space-y-3">
-            <label className={`${option(template === "empty")} border-dashed`}>
-              <input type="radio" name="template" value="empty" checked={template === "empty"} onChange={() => setTemplate("empty")} className="sr-only" />
+            <label className={`${option(selected === "empty")} border-dashed`}>
+              <input type="radio" name="template" value="empty" checked={selected === "empty"} onChange={() => setTemplate("empty")} className="sr-only" />
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-gray-200">
                 <LuSquareDashed className="h-4 w-4" />
               </span>
@@ -598,25 +616,29 @@ function NewGraphModal({ open, initialTemplate, onClose, onCreate }: {
                 <span className="mt-0.5 block text-xs text-gray-400">Start from a blank canvas.</span>
               </span>
             </label>
-            <nav aria-label="Template categories" className="flex gap-1 overflow-x-auto sm:flex-col sm:overflow-visible">
+            <nav aria-label="Template categories" className="flex flex-wrap gap-1 sm:flex-col sm:flex-nowrap">
               {filters.map((item) => <button key={item.id} type="button" aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}
                 className={`flex shrink-0 items-center justify-between gap-3 rounded-md px-3 py-1.5 text-left text-sm transition ${filter === item.id ? "bg-white/10 font-semibold text-white" : "text-gray-400 hover:bg-white/[0.06] hover:text-gray-200"}`}>
                 <span>{item.label}</span>
                 <span className="text-xs tabular-nums text-gray-500">{count(item.id)}</span>
               </button>)}
             </nav>
+            <Toggle label="Show unavailable" checked={showUnavailable} onChange={setShowUnavailable} className="px-3" />
           </div>
           <ScrollArea key={filter} label="Templates" className="h-[min(55vh,30rem)] rounded-lg border border-white/10 bg-black/20" contentClassName="grid gap-2 p-2 md:grid-cols-2">
             {listed.map((item) => {
-              const output = item.build().nodes.find((node) => node.kind.startsWith("output."))?.kind ?? (item.category === "tasks" ? "output.tasks" : "graph");
-              return <label key={item.id} className={option(template === item.id)}>
-                <input type="radio" name="template" value={item.id} checked={template === item.id} onChange={() => setTemplate(item.id)} className="sr-only" />
+              const output = mainKind(item);
+              const missing = missingOf(item);
+              return <label key={item.id} className={option(selected === item.id)}>
+                <input type="radio" name="template" value={item.id} checked={selected === item.id} onChange={() => setTemplate(item.id)} className="sr-only" />
                 <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${nodeTheme(output).tile}`}>
                   <NodeIcon kind={output === "graph" ? "graph" : output} className="h-4 w-4" />
                 </span>
                 <span className="min-w-0">
                   <span className="block text-sm font-semibold">{item.name}</span>
-                  <span className="mt-0.5 block text-xs text-gray-400">{item.description}</span>
+                  <PublisherOf publication={item.publication} className="mt-1" />
+                  <span className="mt-1 block break-words text-xs text-gray-400">{item.description}</span>
+                  {missing.length > 0 && <span className="mt-1 block text-[11px] text-amber-300/80">Needs {missing.join(" and ")} — add it in Sources.</span>}
                 </span>
               </label>;
             })}
@@ -1515,7 +1537,7 @@ function GraphEditor({ graphId, appReadOnly, access, catalog, definitions, looku
       {document.nodes.some((node) => node.kind === "flow.foreach") && <p className="mt-2 text-[11px] text-gray-500">Loops take their next rows, up to "Rows per run". The run goes on if you leave this page.</p>}
     </ConfirmDialog>
     <ConfirmDialog open={deleting} tone="danger" title="Delete this graph?" confirmLabel="Delete graph"
-      description={`Delete "${graph.name}"? Contacts, events and files it already synced stay where they are.`}
+      description={`Delete "${graph.name}"? Contacts, events and files it already synced stay where they are. If you published it, it leaves the templates too.`}
       onCancel={() => setDeleting(false)} onConfirm={() => {
         setDeleting(false);
         deleteGraph(graph.id).then(onDeleted).catch((error: Error) => toaster.error("Deletion failed", { description: error.message }));

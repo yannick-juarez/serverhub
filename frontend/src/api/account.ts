@@ -32,6 +32,8 @@ export const signUp = (input: ProfileInput & { password: string; avatar: string 
   post("/auth/signup", input);
 export const passkeySignInOptions = (): Promise<Challenge<PublicKeyCredentialRequestOptionsJSON>> => post("/auth/passkey/options");
 export const passkeySignIn = (challengeId: string, response: AuthenticationResponseJSON): Promise<Session> => post("/auth/passkey", { challengeId, response });
+/** In the desktop app, with the code its browser came back with. */
+export const signInWithAppCode = (code: string, verifier: string): Promise<Session> => post("/auth/app", { code, verifier });
 export const requestPasswordReset = (email: string): Promise<void> => post("/auth/password/forgot", { email });
 export const resetPassword = (token: string, password: string): Promise<Session> => post("/auth/password/reset", { token, password });
 export const verifyEmail = (token: string): Promise<{ email: string }> => post("/auth/email/verify", { token });
@@ -46,6 +48,8 @@ export const removeAvatar = (): Promise<Profile> => apiRequest("/account/avatar"
 export const changePassword = (current: string, password: string): Promise<Session> => post("/account/password", { current, password });
 export const endSessions = (): Promise<Session> => post("/account/sessions/end");
 export const sendEmailVerification = (): Promise<{ sent: boolean }> => post("/account/email/verify");
+/** In the browser: a code that signs in the desktop app that made this challenge. */
+export const createAppCode = (challenge: string): Promise<{ code: string }> => post("/account/app-code", { challenge });
 export const listPasskeys = (): Promise<Passkey[]> => apiRequest("/account/passkeys");
 export const passkeyOptions = (): Promise<Challenge<PublicKeyCredentialCreationOptionsJSON>> => post("/account/passkeys/options");
 export const addPasskey = (challengeId: string, response: RegistrationResponseJSON, name: string): Promise<Passkey[]> =>

@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import type { AppManifest } from "../apps/types";
 import LoadingView from "../ui/LoadingView";
+import { SplashHold } from "../splash/Splash";
+
+/** A heavy app: past this, the opening screen gives way to this one, which tells what is going on. */
+const SPLASH_MAX_MS = 4000;
 
 type ResourceCounts = { scripts: number; styles: number; assets: number };
 
@@ -41,6 +45,7 @@ export default function AppLoading({ app }: { app: AppManifest }) {
 
   return (
     <LoadingView app={app} title={app.label} step="Loading app code..." immediate>
+      <SplashHold maxMs={SPLASH_MAX_MS} />
       {(resources.scripts > 0 || resources.styles > 0 || resources.assets > 0) && (
         <div className="text-center text-[0.625rem] leading-relaxed text-white/35">
           <div>Requests completed while waiting</div>

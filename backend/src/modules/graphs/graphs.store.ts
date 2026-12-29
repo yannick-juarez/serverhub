@@ -2,6 +2,7 @@ import { newId } from '../storage/ids';
 import { getDb } from '../storage/db';
 import { environmentApps } from '../environments/environments.service';
 import { forgetHistory, recordEvent } from '../history/history.service';
+import { forgetPublication } from '../publications/publications.service';
 import { forgetShares } from '../shares/shares.service';
 import { definitionsByKind } from './graphs.catalog';
 
@@ -325,6 +326,7 @@ export function deleteGraph(environmentId: string, id: string): void {
   getGraph(environmentId, id);
   db().prepare('DELETE FROM graphs WHERE id = ? AND environment_id = ?').run(id, environmentId);
   forgetShares('graph', id);
+  forgetPublication('graph', id);
   forgetHistory('graph', id);
 }
 

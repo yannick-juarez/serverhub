@@ -25,6 +25,7 @@ import { contactsRouter } from '../modules/contacts/contacts.routes';
 import { notesRouter } from '../modules/notes/notes.routes';
 import { historyRouter } from '../modules/history/history.routes';
 import { sharesRouter } from '../modules/shares/shares.routes';
+import { publicationsRouter } from '../modules/publications/publications.routes';
 import { environmentIconsRouter, environmentsRouter, publicEnvironmentsRouter } from '../modules/environments/environments.routes';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { emailLogo } from '../modules/mail/mail.templates';
@@ -50,7 +51,7 @@ const router = Router();
  * Everything else under /api needs a session, including routes added later without their own guard. These carry
  * their own credential instead: the login and sign-up themselves, the secret link of an invitation, the photos of people, Shopify's signed redirects, and signed links loaded by <img> or <video>.
  */
-const PUBLIC_ROUTES = [/^\/email-logo\.png$/, /^\/auth\/(login|options|signup|passkey|passkey\/options|password\/forgot|password\/reset|email\/verify)$/, /^\/(avatars|environment-icons)\/[\w-]{22}$/, /^\/invitations\/[\w-]{43}$/, /^\/shopify-oauth\//, /^\/media\/stream$/, /^\/graph-photos\//, /^\/assets\/f\//];
+const PUBLIC_ROUTES = [/^\/email-logo\.png$/, /^\/auth\/(login|options|signup|passkey|passkey\/options|app|password\/forgot|password\/reset|email\/verify)$/, /^\/(avatars|environment-icons)\/[\w-]{22}$/, /^\/invitations\/[\w-]{43}$/, /^\/shopify-oauth\//, /^\/media\/stream$/, /^\/graph-photos\//, /^\/assets\/f\//];
 router.use((req, res, next) => {
   // Visitors of the landing page have no session: they can send a request (rate limited), never read one.
   const sendsLead = req.method === 'POST' && /^\/leads\/?$/.test(req.path);
@@ -112,6 +113,8 @@ router.use('/graphs', requireAuth, requireEnvironment, graphGate, graphsRouter);
 // Who may open a graph or a document: each request is checked against the app of the file.
 router.use('/history', requireAuth, requireEnvironment, historyRouter);
 router.use('/shares', requireAuth, requireEnvironment, sharesRouter);
+// What users published for everyone on the platform: each kind of file is checked against its app.
+router.use('/publications', requireAuth, requireEnvironment, publicationsRouter);
 router.use('/environments', environmentsRouter);
 router.use('/public-environments', publicEnvironmentsRouter);
 // Links sent by email to join an environment: readable without a session, by whoever holds the link.

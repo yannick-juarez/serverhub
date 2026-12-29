@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  HiOutlineArrowPath, HiOutlineChevronDown, HiOutlineClock, HiOutlineKey, HiOutlineLockClosed, HiOutlineMagnifyingGlass, HiOutlinePencil, HiOutlinePlay, HiOutlinePlus,
+  HiOutlineArrowPath, HiOutlineChevronDown, HiOutlineClock, HiOutlineGlobeAlt, HiOutlineKey, HiOutlineLockClosed, HiOutlineMagnifyingGlass, HiOutlinePencil, HiOutlinePlay, HiOutlinePlus,
   HiOutlineSquares2X2, HiOutlineTag, HiOutlineUserPlus, HiOutlineXMark,
 } from "react-icons/hi2";
 import { avatarSrc } from "../../api/account";
@@ -17,6 +17,7 @@ export type HistoryPickerProps = { kind: HistoryKind; /** The open file. */ id: 
 const ACTION_ICONS: Record<HistoryAction, ReactNode> = {
   created: <HiOutlinePlus />, edited: <HiOutlinePencil />, renamed: <HiOutlineTag />, ran: <HiOutlinePlay />,
   shared: <HiOutlineUserPlus />, unshared: <HiOutlineXMark />, access: <HiOutlineLockClosed />, owner: <HiOutlineKey />,
+  published: <HiOutlineGlobeAlt />, unpublished: <HiOutlineXMark />,
 };
 
 /**

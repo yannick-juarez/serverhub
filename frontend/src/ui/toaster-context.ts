@@ -8,6 +8,8 @@ export type ToastOptions = {
   /** Optional second, dimmer line. */
   description?: string;
   status?: ToastStatus;
+  /** Shows a dot of this CSS color instead of the status icon (e.g. an environment's color). */
+  color?: string;
   /** Milliseconds before it disappears; 0 keeps it. Defaults: loading never, error 6s, others 3.5s. */
   duration?: number;
   /** Reuse an id to replace a toast in place (e.g. loading → success) instead of stacking a new one. */
