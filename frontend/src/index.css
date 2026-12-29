@@ -2,6 +2,21 @@
 @tailwind components;
 @tailwind utilities;
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* Pan and pinch stay native, double-tap zoom and its 300ms delay go. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  overscroll-behavior: none;
+  /* Nothing may widen the page past the screen; clip makes no scroll container. */
+  overflow-x: clip;
+}
+
 body {
   @apply bg-black text-white;
   @apply text-sm;
@@ -276,6 +291,53 @@ body {
   background: #555555 !important;
 }
 
+.ui-scroll-area:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.5) !important;
+  outline-offset: -1px;
+}
+
+.ui-scroll-area--hide-scrollbar {
+  scrollbar-width: none;
+}
+
+.ui-scroll-area--hide-scrollbar::-webkit-scrollbar,
+.ui-scroll-area--hide-scrollbar .scrollbar-track-x,
+.ui-scroll-area--hide-scrollbar .scrollbar-track-y,
+.ui-scroll-area--hide-scrollbar .scrollbar-thumb-x,
+.ui-scroll-area--hide-scrollbar .scrollbar-thumb-y {
+  display: none !important;
+}
+
+.ui-scroll-area > .scroll-content {
+  min-height: 100%;
+}
+
+/* Native scrolling (ScrollArea inertia={false}): thin tracks matching the smooth scrollbars. */
+.ui-scroll-area--native {
+  scrollbar-width: thin;
+  scrollbar-color: #404040 #1a1a1a;
+  overscroll-behavior: contain;
+}
+
+.ui-scroll-area--native::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.ui-scroll-area--native::-webkit-scrollbar-track,
+.ui-scroll-area--native::-webkit-scrollbar-corner {
+  background: #1a1a1a;
+}
+
+.ui-scroll-area--native::-webkit-scrollbar-thumb {
+  background: #404040;
+  border-radius: 0;
+}
+
+.ui-scroll-area--native::-webkit-scrollbar-thumb:hover {
+  background: #555555;
+}
+
 .cesium-widget-credits {
   display: none !important;
 }
@@ -311,6 +373,34 @@ body {
     color-scheme: dark;
   }
 }
+/* Transform and opacity only: these keep moving while the page is busy reading a large file. */
+@keyframes progress-indeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+.progress-indeterminate {
+  width: 35%;
+  animation: progress-indeterminate 1.3s ease-in-out infinite;
+}
+
+/* Quick loads end before their progress shows. */
+@keyframes progress-appear {
+  from { opacity: 0; }
+}
+
+.progress-delayed {
+  animation: progress-appear 200ms ease-out 300ms backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-indeterminate {
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
+  }
+}
+
 @keyframes inline-confirm-in {
   from {
     opacity: 0;
@@ -320,4 +410,237 @@ body {
     opacity: 1;
     transform: translateX(0) scale(1);
   }
+}
+
+/* ── Treemap tiles: domino-style enter / leave, staggered by each tile's position (--tile-delay) ── */
+/*
+ * Propagation: each tile settles from its top-left corner with a barely visible scale (large tiles would
+ * otherwise sweep across the map), a light tilt and shading for depth. The container provides the perspective.
+ */
+@keyframes treemap-tile-in {
+  0% { opacity: 0; transform: scale(0.94) rotateY(-28deg); filter: brightness(0.5); }
+  40% { opacity: 1; }
+  75% { transform: rotateY(2deg); filter: brightness(1.12); }
+  100% { opacity: 1; transform: none; filter: none; }
+}
+
+@keyframes treemap-tile-out {
+  from { opacity: 1; transform: none; filter: none; }
+  to { opacity: 0; transform: scale(0.95) rotateY(24deg); filter: brightness(0.5); }
+}
+
+@keyframes treemap-shimmer {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@keyframes treemap-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(320%); }
+}
+
+.treemap-tile-in {
+  transform-origin: top left;
+  backface-visibility: hidden;
+  animation: treemap-tile-in 460ms cubic-bezier(0.22, 0.75, 0.25, 1) both;
+  animation-delay: var(--tile-delay, 0ms);
+}
+
+.treemap-tile-out {
+  transform-origin: top left;
+  backface-visibility: hidden;
+  animation: treemap-tile-out 240ms cubic-bezier(0.5, 0, 0.9, 0.5) both;
+  animation-delay: var(--tile-delay, 0ms);
+  pointer-events: none;
+}
+
+/* The whole map turns like a book page landing flat (in) or lifting away (out), hinged on its left edge. */
+@keyframes treemap-sheet-in {
+  from { transform: rotateY(24deg); }
+  to { transform: none; }
+}
+
+@keyframes treemap-sheet-out {
+  from { transform: none; opacity: 1; }
+  to { transform: rotateY(18deg); opacity: 0.6; }
+}
+
+.treemap-sheet-in {
+  transform-origin: left center;
+  animation: treemap-sheet-in 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.treemap-sheet-out {
+  transform-origin: left center;
+  animation: treemap-sheet-out 440ms cubic-bezier(0.5, 0, 0.9, 0.5) both;
+}
+
+.treemap-shimmer {
+  animation: treemap-shimmer 1.6s ease-in-out infinite;
+  animation-delay: var(--tile-delay, 0ms);
+}
+
+.treemap-progress {
+  animation: treemap-progress 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes treemap-list-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.treemap-list-in {
+  animation: treemap-list-in 320ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .treemap-tile-in,
+  .treemap-sheet-in,
+  .treemap-sheet-out,
+  .treemap-list-in,
+  .treemap-shimmer,
+  .treemap-progress {
+    animation: none;
+  }
+
+  .treemap-tile-out {
+    animation: none;
+    opacity: 0.3;
+  }
+}
+
+/* Toaster (ui/Toaster.tsx): pills drop in from the top and lift away. */
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes toast-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-8px) scale(0.96); }
+}
+
+.toast-in {
+  animation: toast-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.toast-out {
+  animation: toast-out 180ms ease-in both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-in,
+  .toast-out {
+    animation-duration: 1ms;
+  }
+}
+
+/* Media viewer (components/MediaViewer): backdrop fades in, the giant panel settles from a slight zoom. */
+@keyframes media-viewer-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes media-viewer-panel-in {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+.media-viewer-backdrop {
+  animation: media-viewer-backdrop-in 180ms ease-out both;
+}
+
+.media-viewer-panel {
+  animation: media-viewer-panel-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-viewer-backdrop,
+  .media-viewer-panel {
+    animation-duration: 1ms;
+  }
+}
+
+/* Media viewer loading: a light sweep across the placeholder, then the media fades and settles in. */
+@keyframes media-loader-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes media-reveal {
+  from { opacity: 0; transform: scale(0.985); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+.media-loader {
+  position: relative;
+  overflow: hidden;
+}
+
+.media-loader::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.06) 50%, transparent 80%);
+  animation: media-loader-sweep 1.4s ease-in-out infinite;
+}
+
+.media-reveal {
+  animation: media-reveal 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-loader::before { animation: none; }
+  .media-reveal { animation-duration: 1ms; }
+}
+
+/* ── Stat tiles swapped in place (Orders: revenue breakdown): unfolding from the left in, folding back out, staggered by --tile-delay ── */
+/* Anchored on the left: the tiles unfold from the tile that opened them and fold back towards it. */
+@keyframes stat-tile-in {
+  from { opacity: 0; transform: translateX(-14px) scaleX(0.94); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes stat-tile-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(-10px) scaleX(0.96); }
+}
+
+.stat-tile-in, .stat-tile-out { transform-origin: left center; }
+
+.stat-tile-in {
+  animation: stat-tile-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: var(--tile-delay, 0ms);
+}
+
+.stat-tile-out {
+  animation: stat-tile-out 150ms cubic-bezier(0.5, 0, 0.9, 0.5) both;
+  animation-delay: var(--tile-delay, 0ms);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stat-tile-in, .stat-tile-out { animation: none; }
+}
+
+/* Orders: the details panel moves like a navigation stack. Forward (an order opened from a customer…) comes in from
+   the right, Back from the left; opened from a list, it just fades in. */
+@keyframes panel-nav-forward {
+  from { opacity: 0; transform: translateX(32px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes panel-nav-back {
+  from { opacity: 0; transform: translateX(-32px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes panel-nav-open {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: none; }
+}
+.panel-nav-forward { animation: panel-nav-forward 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.panel-nav-back { animation: panel-nav-back 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.panel-nav-open { animation: panel-nav-open 180ms ease-out both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-nav-forward, .panel-nav-back, .panel-nav-open { animation: none; }
 }

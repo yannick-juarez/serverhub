@@ -5,8 +5,8 @@ type BadgeProps = ComponentPropsWithRef<"span"> & {
 };
 
 const toneClasses = {
-  neutral: "border-white/15 bg-white/5 text-slate-300",
-  success: "border-emerald-300/30 bg-emerald-500/10 text-emerald-200",
+  neutral: "border-white/15 bg-white/5 text-gray-300",
+  success: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
   warning: "border-amber-300/30 bg-amber-500/10 text-amber-200",
   danger: "border-red-300/30 bg-red-500/10 text-red-200",
 };

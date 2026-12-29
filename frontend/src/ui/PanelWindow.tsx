@@ -33,7 +33,7 @@ const PanelWindow = ({
       >
         { collapsible ? (
           <button
-            className={`rounded-lg border border-white/10 bg-white/10 p-0.5 text-slate-300 transition hover:bg-white/10`}
+            className={`rounded-lg border border-white/10 bg-white/10 p-0.5 text-gray-300 transition hover:bg-white/10`}
             type="button"
             aria-label={isCollapsed ? "Show details" : "Hide details"}
             onClick={(e) => {
@@ -42,7 +42,7 @@ const PanelWindow = ({
             }}
           >
             <svg
-              className={`h-4 w-4 text-slate-300 transition-transform ${
+              className={`h-4 w-4 text-gray-300 transition-transform ${
                 !isCollapsed ? "rotate-0" : "-rotate-90"
               }`}
               fill="none"
@@ -65,7 +65,7 @@ const PanelWindow = ({
         <div className="flex items-center gap-1">
           {headerRight}
           <button
-            className="rounded-md text-[10px] uppercase tracking-[0.12em] text-slate-300"
+            className="rounded-md text-[10px] uppercase tracking-[0.12em] text-gray-300"
             type="button"
             onClick={onClose}
             aria-label={`Close ${title}`}

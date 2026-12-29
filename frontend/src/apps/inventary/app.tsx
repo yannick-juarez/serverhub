@@ -1,12 +1,13 @@
-import { HiOutlineArchiveBox } from 'react-icons/hi2';
+import { HiArchiveBox } from 'react-icons/hi2';
 import type { AppManifest } from '../types';
 
 export const app: AppManifest = {
   id: 'inventary',
   to: '/inventary',
-  icon: <HiOutlineArchiveBox className="h-4 w-4" />,
+  icon: <HiArchiveBox className="h-4 w-4" />,
   label: 'Inventary',
   title: 'INVENTARY',
+  description: 'Items, containers and stock',
   menus: [],
   showInFooter: false,
   showInSideDock: true,

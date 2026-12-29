@@ -1,12 +1,13 @@
-import { HiOutlineSwatch } from "react-icons/hi2";
+import { HiSwatch } from "react-icons/hi2";
 import type { AppManifest } from "../types";
 
 export const app: AppManifest = {
   id: "ui-library",
   to: "/ui-library",
-  icon: <HiOutlineSwatch className="h-4 w-4" />,
+  icon: <HiSwatch className="h-4 w-4" />,
   label: "UI Library",
   title: "UI LIBRARY",
+  description: "Interface components, for developers",
   menus: [],
   showInFooter: false,
   showInSideDock: true,

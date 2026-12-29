@@ -1,28 +1,30 @@
 // src/pages/Login.jsx
 import { useState, useRef, useEffect } from "react";
 
-import axios from "axios";
-import Cookies from "js-cookie";
-import { useNavigate } from "react-router-dom";
-import { HiOutlineEye, HiOutlineEyeSlash } from "react-icons/hi2";
-import "leaflet/dist/leaflet.css";
+import { HiOutlineFingerPrint } from "react-icons/hi2";
 import Input from "../components/Input";
+import PasswordField from "../ui/PasswordField";
 import useDocumentTitle from "../hooks/useDocumentTitle";
 import Polarstar from "../components/Polarstar";
-import { apiUrl } from "../config/api";
+import { signIn, type Session } from "../api/account";
+import { ApiError } from "../api/http";
+import { isPasskeyCancelled, passkeyErrorMessage, passkeysAvailable, signInWithPasskey } from "../core/account/passkeys";
+import { getLastVisitedPath } from "../core/lastVisitedPath";
+import { invitationReturnPath, saveSession } from "../core/session";
 
 const Login = () => {
   useDocumentTitle("LOGIN - INTERFACE");
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"password" | "passkey" | null>(null);
+  const next = invitationReturnPath(window.location.search);
+  // From an invitation, the account is opened with it.
+  const register = next ? `/signup?invitation=${encodeURIComponent(next.slice("/invite/".length))}` : "/signup";
 
   const [isDarkMode, setIsDarkMode] = useState(true);
   
-  const navigate = useNavigate();
-
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -58,47 +60,44 @@ const Login = () => {
 
   const handlePasswordKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
-      handleLogin();
+      void handleLogin();
     }
   };
 
+  const enter = (session: Session) => {
+    saveSession(session.token, session.username);
+    // A real page load: the platform is another bundle than the login.
+    window.location.replace(next ?? getLastVisitedPath(session.username) ?? "/");
+  };
+
   const handleLogin = async () => {
+    if (busy) return;
+    setBusy("password");
+    setError("");
     try {
-      const res = await axios.post(apiUrl("/auth/login"), { username, password });
+      enter(await signIn(username.trim(), password));
+    } catch (cause) {
+      const status = cause instanceof ApiError ? cause.status : 0;
+      setError(status === 429 ? "Too many attempts. Wait a few minutes, then try again."
+        : status >= 400 && status < 500 ? "Wrong email, username or password."
+          : "The server did not answer. Please try again.");
+      setBusy(null);
+    }
+  };
 
-      const token = res.data?.data?.token ?? res.data?.token;
-      const loggedUsername = res.data?.data?.username ?? res.data?.username ?? username;
-      if (!token || typeof token !== "string") {
-        throw new Error("Authentication token missing from login response");
-      }
-
-      Cookies.set("token", token);
-      if (typeof loggedUsername === "string" && loggedUsername.trim()) {
-        Cookies.set("user", loggedUsername.trim());
-      }
-      navigate("/");
-    } catch (err) {
-      if (axios.isAxiosError(err)) {
-        const status = err.response?.status || 0;
-
-        if (status >= 400 && status < 500) {
-          setError("Invalid username or password");
-        } else if (status >= 500) {
-          setError("Server error. Please try again later.");
-        } else {
-          setError("Login failed. Please try again.");
-        }
-      } else {
-        setError("Login failed. Please try again.");
-      }
-
-      console.error(err);
+  const handlePasskey = async () => {
+    setBusy("passkey");
+    setError("");
+    try { enter(await signInWithPasskey()); }
+    catch (cause) {
+      if (!isPasskeyCancelled(cause)) setError(passkeyErrorMessage(cause));
+      setBusy(null);
     }
   };
 
   return (
-    <div className="relative min-h-screen flex flex-col items-center justify-center bg-black text-white font-sans">
-      <div className="absolute inset-0" style={{
+    <div className="relative w-full min-h-screen min-h-[100dvh] overflow-x-clip flex flex-col items-center px-4 pt-16 pb-40 bg-black text-white font-sans">
+      <div className="pointer-events-none absolute inset-0 overflow-hidden [contain:paint]" style={{
         backgroundImage: "radial-gradient(circle, rgba(255,255,255,0.12) 1px, transparent 1px)",
         backgroundSize: "26px 26px",
       }}>
@@ -114,11 +113,11 @@ const Login = () => {
         <div className="flex flex-row items-center justify-center">
           <a href="/login" className="text-xs hover:bg-white hover:text-black py-1 px-2 rounded-sm">Login</a>
           <span className="mx-2 font-light text-gray-500">|</span>
-          <a href="/register" className="text-xs hover:bg-white hover:text-black py-1 px-2 rounded-sm">Register</a>
+          <a href={register} className="text-xs hover:bg-white hover:text-black py-1 px-2 rounded-sm">Register</a>
         </div>
       </div>
 
-      <div className="flex flex-col items-center -translate-y-1/2 z-50">
+      <div className="my-auto flex w-full max-w-72 shrink-0 flex-col items-center z-50">
         <Polarstar size={72} color="white" thickness={2} aria-label="Polarstar Logo" className="mb-6 z-50" />
 
         {/* Login Content */}
@@ -128,43 +127,48 @@ const Login = () => {
           }}>Connect to Polarstar</h2>
           <div className="w-full space-y-2">
             <Input
-              placeholder="Identifier"
+              placeholder="Email or username"
+              aria-label="Email or username"
+              autoComplete="username webauthn"
+              autoCapitalize="none"
+              spellCheck={false}
               value={username}
               onChange={e => setUsername(e.target.value)}
               onKeyDown={handleLoginKeyDown}
             />
-            <div className="relative [&>input]:pr-10">
-              <Input
-                type={isPasswordVisible ? "text" : "password"}
-                placeholder="Password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                onKeyDown={handlePasswordKeyDown}
-                ref={passwordRef}
-              />
-              <button
-                type="button"
-                className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-white/60 transition hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/30"
-                onClick={() => setIsPasswordVisible(visible => !visible)}
-                aria-label={isPasswordVisible ? "Hide password" : "Show password"}
-                aria-pressed={isPasswordVisible}
-                title={isPasswordVisible ? "Hide password" : "Show password"}
-              >
-                {isPasswordVisible ? (
-                  <HiOutlineEyeSlash aria-hidden="true" size={17} />
-                ) : (
-                  <HiOutlineEye aria-hidden="true" size={17} />
-                )}
-              </button>
-            </div>
+            <PasswordField
+              placeholder="Password"
+              aria-label="Password"
+              autoComplete="current-password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              onKeyDown={handlePasswordKeyDown}
+              ref={passwordRef}
+            />
             <div className="w-full border-b border-white/20"></div>
             <button
               className="w-full px-3 py-2 rounded-md bg-white/90 text-black hover:bg-white transition backdrop-blur-md text-xs font-bold"
-              onClick={handleLogin}
+              onClick={() => void handleLogin()}
+              disabled={busy !== null}
             >
-              Login
+              {busy === "password" ? "Signing in…" : "Login"}
             </button>
-            {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
+            {passkeysAvailable() && (
+              <button
+                type="button"
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 px-3 py-2 text-xs font-semibold text-white transition hover:bg-white/10"
+                onClick={() => void handlePasskey()}
+                disabled={busy !== null}
+              >
+                <HiOutlineFingerPrint aria-hidden="true" className="h-4 w-4" />
+                {busy === "passkey" ? "Waiting for your device…" : "Use a passkey"}
+              </button>
+            )}
+            {error && <p role="alert" className="text-red-400 text-xs mt-2">{error}</p>}
+            <div className="flex justify-between gap-2 pt-1 text-xs text-gray-400">
+              <a href="/forgot-password" className="hover:text-white hover:underline">Forgot password?</a>
+              <a href={register} className="hover:text-white hover:underline">Create an account</a>
+            </div>
           </div>
         </div>
       </div>

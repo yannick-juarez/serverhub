@@ -1,0 +1,29 @@
+{
+  "name": "polarstar-desktop",
+  "productName": "Polarstar",
+  "desktopName": "polarstar.desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Polarstar desktop app",
+  "author": "Polarstar",
+  "main": "dist/app/main.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "tsc && electron .",
+    "icons": "node scripts/build-icons.mjs",
+    "test": "tsc && node --test tests/*.test.mjs",
+    "dist:mac": "tsc && electron-builder --mac",
+    "dist:win": "tsc && electron-builder --win",
+    "dist:linux": "tsc && electron-builder --linux"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "sharp": "^0.35.6",
+    "typescript": "~5.7"
+  }
+}

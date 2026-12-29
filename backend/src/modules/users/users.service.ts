@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { randomUUID } from 'crypto';
+import { newId } from '../storage/ids';
 import { config } from '../../config/env';
 import { readStorage, updateStorage, type StoredUser } from '../storage/storage.service';
 
@@ -57,12 +57,19 @@ export async function listUsers(workspaceId?: string): Promise<PublicUser[]> {
 }
 
 export async function createUser(username: string, password: string, workspaceId = 'demo'): Promise<PublicUser> {
-  const normalized = validateAndNormalizeUsername(username);
+  // Checked first: its error comes before the one about the password.
+  validateAndNormalizeUsername(username);
 
   if (!password || password.length < 6) {
     throw new Error('password must be at least 6 characters');
   }
 
+  return createUserWithHash(username, await bcrypt.hash(password, 10), workspaceId);
+}
+
+/** For a password that was hashed when its owner chose it: a sign-up waiting for approval. */
+export async function createUserWithHash(username: string, passwordHash: string, workspaceId = 'demo'): Promise<PublicUser> {
+  const normalized = validateAndNormalizeUsername(username);
   let created: StoredUser | null = null;
 
   await updateStorage(async (current) => {
@@ -73,10 +80,10 @@ export async function createUser(username: string, password: string, workspaceId
 
     const now = new Date().toISOString();
     created = {
-      user_id: randomUUID(),
+      user_id: newId(),
       workspace_id: workspaceId,
       username: normalized,
-      password_hash: await bcrypt.hash(password, 10),
+      password_hash: passwordHash,
       is_active: true,
       is_admin: false,
       created_at: now,
@@ -103,22 +110,23 @@ export async function updateUserPassword(username: string, nextPassword: string)
     throw new Error('password must be at least 6 characters');
   }
 
+  const passwordHash = await bcrypt.hash(nextPassword, 10);
   let updated: StoredUser | null = null;
 
-  await updateStorage(async (current) => {
-    const nextUsers = await Promise.all(current.users.map(async (user) => {
+  await updateStorage((current) => {
+    const nextUsers = current.users.map((user) => {
       if (normalizeUsername(user.username) !== normalized) {
         return user;
       }
 
       updated = {
         ...user,
-        password_hash: await bcrypt.hash(nextPassword, 10),
+        password_hash: passwordHash,
         updated_at: new Date().toISOString(),
       };
 
       return updated;
-    }));
+    });
 
     if (!updated) {
       throw new Error('user not found');

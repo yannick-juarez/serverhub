@@ -1,4 +1,5 @@
 import { apiRequest } from "./http";
+import { taskRecords, type GhostPlacement } from "./tasks";
 
 export type Calendar = {
   calendar_id: string;
@@ -12,6 +13,7 @@ export type Calendar = {
 export type CalendarEvent = {
   event_id: string;
   calendar_id: string;
+  tag_ids: string[];
   color: string | null;
   title: string;
   description: string | null;
@@ -27,6 +29,8 @@ export type CalendarEvent = {
   recurrence_end: string | null;
   recurrence_timezone: string | null;
   occurrence_id?: string;
+  /** The task this event was generated from. */
+  task_id?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -73,6 +77,30 @@ export async function deleteCalendar(calendarId: string): Promise<void> {
   await apiRequest<unknown>(`/calendar/calendars/${calendarId}`, { method: "DELETE" });
 }
 
+export type CalendarTag = {
+  tag_id: string;
+  name: string;
+  color: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export async function fetchTags(): Promise<CalendarTag[]> {
+  return unwrap<CalendarTag[]>(await apiRequest<Envelope<CalendarTag[]>>("/calendar/tags"));
+}
+
+export async function createTag(payload: { name: string; color: string }): Promise<CalendarTag> {
+  return unwrap<CalendarTag>(await apiRequest<Envelope<CalendarTag>>("/calendar/tags", { method: "POST", body: payload }));
+}
+
+export async function updateTag(tagId: string, patch: { name?: string; color?: string }): Promise<CalendarTag> {
+  return unwrap<CalendarTag>(await apiRequest<Envelope<CalendarTag>>(`/calendar/tags/${tagId}`, { method: "PATCH", body: patch }));
+}
+
+export async function deleteTag(tagId: string): Promise<void> {
+  await apiRequest<unknown>(`/calendar/tags/${tagId}`, { method: "DELETE" });
+}
+
 // ─── Events ───────────────────────────────────────────────────────────────────
 
 export async function fetchEvents(): Promise<CalendarEvent[]> {
@@ -83,6 +111,7 @@ export async function fetchEvents(): Promise<CalendarEvent[]> {
 
 export async function createEvent(payload: {
   calendar_id: string;
+  tag_ids?: string[];
   color?: string | null;
   title: string;
   description?: string;
@@ -109,6 +138,7 @@ export async function updateEvent(
   eventId: string,
   patch: Partial<{
     calendar_id: string;
+    tag_ids: string[];
     color: string | null;
     title: string;
     description: string | null;
@@ -137,78 +167,37 @@ export async function deleteEvent(eventId: string): Promise<void> {
 }
 
 // ─── Tasks ────────────────────────────────────────────────────────────────────
+// Planning reads and edits tasks through its own routes, so it works where the Tasks app is disabled.
 
-export type TaskStatus = 'todo' | 'in_progress' | 'done' | 'failed';
-export type TaskType = 'fixed' | 'dynamic';
+export type { GhostPlacement, Task, TaskBoard, TaskStatus } from "./tasks";
 
-export type Task = {
-  task_id: string;
-  calendar_id: string | null;
-  color: string | null;
-  title: string;
-  notes: string | null;
-  location: string | null;
-  location_lat: number | null;
-  location_lon: number | null;
-  type: TaskType;
-  status: TaskStatus;
-  started_at: string | null;
-  completed_at: string | null;
-  // Fixed
-  start_at: string | null;
-  end_at: string | null;
-  all_day: boolean;
-  allows_overlap: boolean;
-  // Dynamic
-  duration_minutes: number | null;
-  deadline: string | null;
-  deadline_event_id: string | null;
-  mask_id: string | null;
-  dependencies: string[];
-  dependency_event_ids: string[];
-  priority: number;
-  target_count: number | null;
-  current_count: number | null;
-  recurrence_days: number[];
-  recurrence_time: string | null;
-  recurrence_start: string | null;
-  recurrence_end: string | null;
-  recurrence_timezone: string | null;
-  created_at: string;
-  updated_at: string;
-};
+export const { fetchTasks, createTask, updateTask, duplicateTask, deleteTask, fetchBoards } = taskRecords("/calendar/tasks");
 
-export type GhostPlacement = {
-  task_id: string;
-  suggested_start: string;
-  suggested_end: string;
-};
-
-export async function fetchTasks(): Promise<Task[]> {
-  const raw = await apiRequest<Envelope<Task[]>>("/calendar/tasks");
-  const data = unwrap<Task[]>(raw);
-  return Array.isArray(data) ? data : [];
-}
+const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 export async function fetchGhostPlacements(): Promise<GhostPlacement[]> {
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const raw = await apiRequest<Envelope<GhostPlacement[]>>(`/calendar/tasks/ghost-placements?timezone=${encodeURIComponent(timezone)}`);
-  const data = unwrap<GhostPlacement[]>(raw);
-  return Array.isArray(data) ? data : [];
+  return unwrap(await apiRequest(`/calendar/tasks/ghost-placements?timezone=${encodeURIComponent(timeZone())}`));
 }
 
-export async function createTask(payload: Omit<Task, 'task_id' | 'created_at' | 'updated_at'>): Promise<Task> {
-  const raw = await apiRequest<Envelope<Task>>("/calendar/tasks", { method: "POST", body: payload });
-  return unwrap<Task>(raw);
+export type PlanOptions = {
+  board_ids: string[];
+  horizon_days: number;
+  /** For cards without an estimate; null leaves them out. */
+  default_duration_minutes: number | null;
+  day_start: string;
+  day_end: string;
+  /** Replaces the upcoming events generated earlier. */
+  replan: boolean;
+};
+export type UnplacedReason = "no_duration" | "prerequisites" | "deadline" | "no_slot";
+export type PlanPreview = { planned: GhostPlacement[]; unplaced: { task_id: string; reason: UnplacedReason }[] };
+
+export async function previewPlan(options: PlanOptions): Promise<PlanPreview> {
+  return unwrap(await apiRequest("/calendar/plan/preview", { method: "POST", body: { ...options, timezone: timeZone() } }));
 }
 
-export async function updateTask(taskId: string, patch: Partial<Omit<Task, 'task_id' | 'created_at' | 'updated_at'>>): Promise<Task> {
-  const raw = await apiRequest<Envelope<Task>>(`/calendar/tasks/${taskId}`, { method: "PATCH", body: patch });
-  return unwrap<Task>(raw);
-}
-
-export async function deleteTask(taskId: string): Promise<void> {
-  await apiRequest<unknown>(`/calendar/tasks/${taskId}`, { method: "DELETE" });
+export async function applyPlan(payload: { calendar_id: string; board_ids: string[]; items: GhostPlacement[]; replan: boolean }): Promise<{ created: CalendarEvent[]; removed: number }> {
+  return unwrap(await apiRequest("/calendar/plan/apply", { method: "POST", body: payload }));
 }
 
 // ─── Masks ────────────────────────────────────────────────────────────────────

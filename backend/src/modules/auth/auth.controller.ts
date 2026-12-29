@@ -1,19 +1,20 @@
 import { Request, Response } from 'express';
-import { login } from './auth.service';
+import { authenticate } from './auth.service';
 import type { ApiResponse } from '../../types';
 
 export async function handleLogin(req: Request, res: Response): Promise<void> {
   const { username, password } = req.body as { username?: string; password?: string };
 
-  if (!username || !password) {
+  // `username` may also be the email address of the account.
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
     const resp: ApiResponse = { success: false, error: 'username and password are required' };
     res.status(400).json(resp);
     return;
   }
 
-  const token = await login(username, password);
+  const session = await authenticate(username, password);
 
-  if (!token) {
+  if (!session) {
     const resp: ApiResponse = { success: false, error: 'Invalid credentials' };
     res.status(401).json(resp);
     return;
@@ -21,7 +22,7 @@ export async function handleLogin(req: Request, res: Response): Promise<void> {
 
   const resp: ApiResponse<{ token: string; username: string }> = {
     success: true,
-    data: { token, username },
+    data: session,
   };
   res.json(resp);
 }

@@ -11,7 +11,7 @@ const Footer = () => {
         icon: <FaCog className="h-4 w-4" />,
     };
     const applicationsApp = {
-        to: '/applications',
+        to: '/apps',
         label: 'Applications',
         icon: <CgMenuGridO className="h-4 w-4" />,
     };

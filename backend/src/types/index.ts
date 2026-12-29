@@ -42,6 +42,9 @@ export interface FileEntry {
   size: number;
   modified: string;
   permissions: string;
+  /** For a symbolic link: what it points to, a path of Assets or the name of a file outside it (followed by edits; deleting asks whether to remove it too). */
+  linkTarget?: string;
+  remote?: import('../modules/files/remote-files.service').RemoteFile;
 }
 
 export interface LogSource {

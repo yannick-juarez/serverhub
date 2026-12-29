@@ -71,9 +71,9 @@ function entryInput(body: unknown): EntryInput {
   };
 }
 
-function username(req: Request): string {
+function username(req: Request): inventory.InventoryActor {
   if (!req.user) throw new inventory.InventoryError('Authentication required.', 401);
-  return req.user.username;
+  return { username: req.user.username, environmentId: req.environment?.id };
 }
 
 export async function listContexts(req: Request, res: Response): Promise<void> {

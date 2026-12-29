@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { resolveIsAdminByUsername, verifyToken } from '../modules/auth/auth.service';
+import { resolveSession } from '../modules/auth/auth.service';
 
 declare global {
   namespace Express {
@@ -9,7 +9,7 @@ declare global {
   }
 }
 
-export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
 
   if (!authHeader?.startsWith('Bearer ')) {
@@ -17,17 +17,13 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
 
-  const token = authHeader.slice(7);
-
-  try {
-    const payload = verifyToken(token);
-    const tokenIsAdmin = typeof payload.is_admin === 'boolean' ? payload.is_admin : undefined;
-    const isAdmin = tokenIsAdmin ?? (await resolveIsAdminByUsername(payload.username));
-    req.user = { username: payload.username, is_admin: isAdmin };
-    next();
-  } catch {
+  const session = resolveSession(authHeader.slice(7));
+  if (!session) {
     res.status(401).json({ success: false, error: 'Invalid or expired token' });
+    return;
   }
+  req.user = session;
+  next();
 }
 
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {

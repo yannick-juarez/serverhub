@@ -2,17 +2,17 @@ import { useEffect } from "react";
 import { HiOutlineXMark } from "react-icons/hi2";
 import type { Toast } from "../hooks/useToast";
 
-export function ToastContainer({ toasts, onRemove }: { toasts: Toast[]; onRemove: (id: string) => void }) {
+export function ToastContainer({ toasts, onRemove, compact = false }: { toasts: Toast[]; onRemove: (id: string) => void; compact?: boolean }) {
   return (
-    <div className="pointer-events-none fixed right-4 top-20 z-50 flex max-h-[70vh] w-[min(92vw,300px)] flex-col gap-2 overflow-y-auto">
+    <div className={`pointer-events-none fixed top-20 z-50 flex max-h-[70vh] flex-col gap-2 overflow-y-auto ${compact ? "left-1/2 w-max max-w-[92vw] -translate-x-1/2" : "right-4 w-[min(92vw,300px)]"}`}>
       {toasts.map((toast) => (
-        <ToastItem key={toast.id} toast={toast} onRemove={onRemove} />
+        <ToastItem key={toast.id} toast={toast} onRemove={onRemove} compact={compact} />
       ))}
     </div>
   );
 }
 
-function ToastItem({ toast, onRemove }: { toast: Toast; onRemove: (id: string) => void }) {
+function ToastItem({ toast, onRemove, compact }: { toast: Toast; onRemove: (id: string) => void; compact: boolean }) {
   useEffect(() => {
     if (toast.duration && toast.duration > 0) {
       const timer = setTimeout(() => onRemove(toast.id), toast.duration);
@@ -33,6 +33,12 @@ function ToastItem({ toast, onRemove }: { toast: Toast; onRemove: (id: string) =
     error: "border-white/10",
     warning: "border-white/10",
   }[toast.type];
+
+  if (compact) {
+    return <div role="status" className={`pointer-events-auto rounded-lg border px-3 py-2 text-sm text-white shadow-lg backdrop-blur-md ${borderColor} ${bgColor}`}>
+      {toast.title}
+    </div>;
+  }
 
   return (
     <div

@@ -1,29 +1,24 @@
-import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { HiOutlineXMark } from 'react-icons/hi2';
 import Input from '../../components/Input';
+import Alert from '../../ui/Alert';
 import Button from '../../ui/Button';
+import Modal from '../../ui/Modal';
+import ScrollArea from '../../ui/ScrollArea';
 import type { ContextInput, EntryInput, InventoryContext, InventoryEntry } from '../../api/inventary';
 import { kindLabels, selectClass, usageLabels } from './labels';
 import { containerTypes } from './containerTypes';
 import EntryIcon from './EntryIcon';
 import { itemTypes } from './itemTypes';
 
-export function Modal({ title, children, onClose, busy, error }: {
+export function EditorModal({ title, children, onClose, busy, error }: {
   title: string; children: ReactNode; onClose: () => void; busy: boolean; error: string;
 }) {
   return (
-    <Dialog open onClose={() => { if (!busy) onClose(); }} className="fixed inset-0 z-[100]">
-      <div className="fixed inset-0 bg-black/75 backdrop-blur-sm" aria-hidden="true" />
-      <div className="fixed inset-0 overflow-y-auto p-4">
-        <div className="flex min-h-full items-center justify-center">
-          <DialogPanel className="w-full max-w-xl rounded-xl border border-white/15 bg-zinc-950 p-6 text-white shadow-2xl">
-            <DialogTitle className="mb-5 text-lg font-semibold">{title}</DialogTitle>
-            {error && <p role="alert" className="mb-4 rounded-lg border border-red-300/30 bg-red-500/10 p-3 text-sm text-red-200">{error}</p>}
-            {children}
-          </DialogPanel>
-        </div>
-      </div>
-    </Dialog>
+    <Modal open title={title} busy={busy} size="sm" onClose={onClose}>
+      {error && <Alert tone="danger" title={error} />}
+      {children}
+    </Modal>
   );
 }
 
@@ -41,7 +36,7 @@ export function ContextEditor({ context, busy, error, onClose, onSave }: {
     onSave({ name: form.name.trim(), usage: form.usage, visibility: form.visibility });
   }
   return (
-    <Modal title={context ? 'Context settings' : 'New context'} onClose={onClose} busy={busy} error={error}>
+    <EditorModal title={context ? 'Context settings' : 'New context'} onClose={onClose} busy={busy} error={error}>
       <form onSubmit={submit} className="space-y-5">
         <fieldset disabled={busy} className="space-y-5">
           <Field label="Context name">
@@ -76,7 +71,7 @@ export function ContextEditor({ context, busy, error, onClose, onSave }: {
           <Button type="submit" loading={busy} disabled={!form.name.trim()}>Save</Button>
         </div>
       </form>
-    </Modal>
+    </EditorModal>
   );
 }
 
@@ -85,6 +80,13 @@ export function EntryEditor({ entry, parentId, initialKind, entries, path, busy,
   entries: InventoryEntry[]; path: (id: string | null) => string;
   busy: boolean; error: string; onClose: () => void; onSave: (input: EntryInput) => void;
 }) {
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !busy) onClose();
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [busy, onClose]);
   const [form, setForm] = useState<EntryInput>(entry ?? {
     parentId, kind: initialKind, name: '', label: '', description: '', quantity: initialKind === 'container' ? 0 : 1,
     minQuantity: 0, unit: 'unit', sku: '', barcode: '', containerType: initialKind === 'container' ? 'folder' : null,
@@ -114,10 +116,16 @@ export function EntryEditor({ entry, parentId, initialKind, entries, path, busy,
     });
   }
   return (
-    <Modal title={entry ? 'Edit / move entry' : 'New entry'} onClose={onClose} busy={busy} error={error}>
+    <>
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+        <h2 className="text-base font-semibold">{entry ? 'Edit / move entry' : 'New entry'}</h2>
+        <Button size="sm" variant="secondary" disabled={busy} aria-label="Close entry editor" onClick={onClose}><HiOutlineXMark className="h-4 w-4" /></Button>
+      </div>
+      <ScrollArea label="Entry editor" className="max-h-[70vh] lg:max-h-none lg:flex-1" contentClassName="p-4">
       <form onSubmit={submit} className="space-y-5">
+        {error && <Alert tone="danger" title={error} />}
         <fieldset disabled={busy} className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 xl:grid-cols-2">
             <Field label="Type">
               <select className={selectClass} value={form.kind} disabled={Boolean(hasChildren)} onChange={(event) => {
                 const kind = event.target.value;
@@ -140,11 +148,11 @@ export function EntryEditor({ entry, parentId, initialKind, entries, path, busy,
           {form.kind === 'container' && (
             <fieldset className="space-y-2">
               <legend className="mb-2 text-xs text-slate-300">Container type</legend>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {Object.entries(containerTypes).map(([value, definition]) => (
-                  <label key={value} className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-xs ${form.containerType === value ? 'border-emerald-300/50 bg-emerald-500/10 text-emerald-200' : 'border-white/10 text-slate-300 hover:bg-white/5'}`}>
+                  <label key={value} className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-xs ${form.containerType === value ? 'border-white/30 bg-white/10 text-white' : 'border-white/10 text-slate-300 hover:bg-white/5'}`}>
                     <input type="radio" name="containerType" value={value} checked={form.containerType === value}
-                      className="accent-emerald-500" onChange={() => {
+                      className="accent-white" onChange={() => {
                         if (value === 'folder' || value === 'box' || value === 'home' || value === 'building' || value === 'room' || value === 'shelf') {
                           setForm({ ...form, containerType: value });
                         }
@@ -159,11 +167,11 @@ export function EntryEditor({ entry, parentId, initialKind, entries, path, busy,
           {form.kind !== 'container' && (
             <fieldset className="space-y-2">
               <legend className="mb-2 text-xs text-slate-300">Item type</legend>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-2">
                 {Object.entries(itemTypes).map(([value, definition]) => (
-                  <label key={value} className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-xs ${form.itemType === value ? 'border-emerald-300/50 bg-emerald-500/10 text-emerald-200' : 'border-white/10 text-slate-300 hover:bg-white/5'}`}>
+                  <label key={value} className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-xs ${form.itemType === value ? 'border-white/30 bg-white/10 text-white' : 'border-white/10 text-slate-300 hover:bg-white/5'}`}>
                     <input type="radio" name="itemType" value={value} checked={form.itemType === value}
-                      className="accent-emerald-500" onChange={() => {
+                      className="accent-white" onChange={() => {
                         if (value === 'object' || value === 'product' || value === 'document' || value === 'clothing' || value === 'book' || value === 'equipment') {
                           setForm({ ...form, itemType: value, kind: value === 'document' ? 'document' : 'item' });
                         }
@@ -195,7 +203,7 @@ export function EntryEditor({ entry, parentId, initialKind, entries, path, busy,
           </Field>
           {form.kind !== 'container' && (
             <div className="space-y-4 rounded-lg border border-white/10 bg-white/[0.03] p-4">
-              <p className="text-xs font-semibold text-emerald-200">Identification and stock</p>
+              <p className="text-xs font-semibold text-slate-200">Identification and stock</p>
               <div className="grid grid-cols-2 gap-4">
                 <Field label="SKU (optional, unique per context)">
                   <Input maxLength={100} value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} />
@@ -226,6 +234,7 @@ export function EntryEditor({ entry, parentId, initialKind, entries, path, busy,
           <Button type="submit" loading={busy} disabled={!form.name.trim()}>Save</Button>
         </div>
       </form>
-    </Modal>
+      </ScrollArea>
+    </>
   );
 }

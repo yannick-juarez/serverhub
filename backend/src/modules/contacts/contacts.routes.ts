@@ -1,0 +1,22 @@
+import { Router } from 'express';
+import { requireAuth } from '../../middleware/auth';
+import { asyncHandler } from '../../middleware/asyncHandler';
+import * as controller from './contacts.controller';
+
+const router = Router();
+router.use(requireAuth);
+router.get('/', asyncHandler(controller.list));
+router.get('/settings', asyncHandler(controller.getSettings));
+router.put('/settings', asyncHandler(controller.updateSettings));
+router.get('/books', asyncHandler(controller.listBooks));
+router.post('/books', asyncHandler(controller.createBook));
+router.patch('/books/:bookId', asyncHandler(controller.updateBook));
+router.delete('/books/:bookId', asyncHandler(controller.deleteBook));
+router.get('/:id', asyncHandler(controller.get));
+router.post('/', asyncHandler(controller.create));
+router.post('/import', asyncHandler(controller.importBatch));
+router.post('/bulk-delete', asyncHandler(controller.removeSelected));
+router.post('/merge', asyncHandler(controller.mergeSelected));
+router.put('/:id', asyncHandler(controller.update));
+router.delete('/:id', asyncHandler(controller.remove));
+export { router as contactsRouter };

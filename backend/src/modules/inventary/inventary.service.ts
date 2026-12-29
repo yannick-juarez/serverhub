@@ -1,5 +1,6 @@
-import { randomUUID } from 'crypto';
+import { newId } from '../storage/ids';
 import { getDb } from '../storage/db';
+import { getPrimaryEnvironmentId } from '../environments/environments.service';
 
 export type ContextUsage = 'personal' | 'business' | 'archives' | 'library';
 export type EntryKind = 'container' | 'item' | 'document';
@@ -11,6 +12,7 @@ export interface InventoryContext {
   usage: ContextUsage;
   visibility: 'private' | 'shared';
   owner: string;
+  environmentId: string | null;
   createdAt: string;
 }
 export interface InventoryEntry {
@@ -52,6 +54,7 @@ function db(): ReturnType<typeof getDb> {
         usage TEXT NOT NULL,
         visibility TEXT NOT NULL CHECK (visibility IN ('private', 'shared')),
         owner TEXT NOT NULL,
+        environmentId TEXT,
         createdAt TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS inventory_entries (
@@ -90,37 +93,56 @@ function db(): ReturnType<typeof getDb> {
         connection.exec("UPDATE inventory_entries SET itemType = CASE kind WHEN 'item' THEN 'object' WHEN 'document' THEN 'document' ELSE NULL END");
       })();
     }
+    const contextColumns = connection.prepare('PRAGMA table_info(inventory_contexts)').all() as Array<{ name: string }>;
+    if (!contextColumns.some((column) => column.name === 'environmentId')) {
+      connection.exec('ALTER TABLE inventory_contexts ADD COLUMN environmentId TEXT');
+    }
     initializedDb = connection;
+    connection.prepare('UPDATE inventory_contexts SET environmentId = ? WHERE environmentId IS NULL').run(getPrimaryEnvironmentId());
   }
   return connection;
 }
 
-function identity(username: string): string {
-  return username.trim().toLowerCase();
+/**
+ * Acting user. A plain username (or no `environmentId`) means unscoped access; HTTP requests always pass the
+ * active environment so contexts of other environments stay invisible.
+ */
+export type InventoryActor = string | { username: string; environmentId?: string };
+
+function identity(actor: InventoryActor): string {
+  return (typeof actor === 'string' ? actor : actor.username).trim().toLowerCase();
 }
 
-export function listContexts(username: string): InventoryContext[] {
-  return db().prepare("SELECT * FROM inventory_contexts WHERE owner = ? OR visibility = 'shared' ORDER BY name COLLATE NOCASE")
-    .all(identity(username)) as InventoryContext[];
+function environmentOf(actor: InventoryActor): string | null {
+  return typeof actor === 'string' ? null : actor.environmentId ?? null;
 }
 
-export function getContext(username: string, id: string): InventoryContext {
-  const context = db().prepare("SELECT * FROM inventory_contexts WHERE id = ? AND (owner = ? OR visibility = 'shared')")
-    .get(id, identity(username)) as InventoryContext | undefined;
+export function listContexts(username: InventoryActor): InventoryContext[] {
+  return db().prepare(`SELECT * FROM inventory_contexts WHERE (owner = @owner OR visibility = 'shared')
+      AND (@environmentId IS NULL OR environmentId = @environmentId) ORDER BY name COLLATE NOCASE`)
+    .all({ owner: identity(username), environmentId: environmentOf(username) }) as InventoryContext[];
+}
+
+export function getContext(username: InventoryActor, id: string): InventoryContext {
+  const context = db().prepare(`SELECT * FROM inventory_contexts WHERE id = @id AND (owner = @owner OR visibility = 'shared')
+      AND (@environmentId IS NULL OR environmentId = @environmentId)`)
+    .get({ id, owner: identity(username), environmentId: environmentOf(username) }) as InventoryContext | undefined;
   if (!context) throw new InventoryError('Context not found.', 404);
   return context;
 }
 
-export function createContext(username: string, input: ContextInput): InventoryContext {
+export function createContext(username: InventoryActor, input: ContextInput): InventoryContext {
   const context: InventoryContext = {
-    ...input, id: randomUUID(), owner: identity(username), createdAt: new Date().toISOString(),
+    ...input, id: newId(), owner: identity(username),
+    environmentId: environmentOf(username) ?? getPrimaryEnvironmentId(), createdAt: new Date().toISOString(),
   };
-  db().prepare('INSERT INTO inventory_contexts (id, name, usage, visibility, owner, createdAt) VALUES (@id, @name, @usage, @visibility, @owner, @createdAt)')
+  db().prepare(`INSERT INTO inventory_contexts (id, name, usage, visibility, owner, environmentId, createdAt)
+      VALUES (@id, @name, @usage, @visibility, @owner, @environmentId, @createdAt)`)
     .run(context);
   return context;
 }
 
-function ownedContext(username: string, id: string): InventoryContext {
+function ownedContext(username: InventoryActor, id: string): InventoryContext {
   const context = getContext(username, id);
   if (context.owner !== identity(username)) {
     throw new InventoryError('Only the owner can edit or delete this context.', 403);
@@ -128,14 +150,14 @@ function ownedContext(username: string, id: string): InventoryContext {
   return context;
 }
 
-export function updateContext(username: string, id: string, input: ContextInput): InventoryContext {
+export function updateContext(username: InventoryActor, id: string, input: ContextInput): InventoryContext {
   ownedContext(username, id);
   db().prepare('UPDATE inventory_contexts SET name = @name, usage = @usage, visibility = @visibility WHERE id = @id')
     .run({ ...input, id });
   return getContext(username, id);
 }
 
-export function deleteContext(username: string, id: string): void {
+export function deleteContext(username: InventoryActor, id: string): void {
   db().transaction(() => {
     ownedContext(username, id);
     // Break parent references before the context cascade removes the entire tree.
@@ -144,7 +166,7 @@ export function deleteContext(username: string, id: string): void {
   })();
 }
 
-export function listEntries(username: string, contextId: string): InventoryEntry[] {
+export function listEntries(username: InventoryActor, contextId: string): InventoryEntry[] {
   getContext(username, contextId);
   return db().prepare('SELECT * FROM inventory_entries WHERE contextId = ? ORDER BY name COLLATE NOCASE')
     .all(contextId) as InventoryEntry[];
@@ -175,12 +197,12 @@ function validatePlacement(contextId: string, input: EntryInput, id?: string): v
   }
 }
 
-export function createEntry(username: string, contextId: string, input: EntryInput): InventoryEntry {
+export function createEntry(username: InventoryActor, contextId: string, input: EntryInput): InventoryEntry {
   return db().transaction(() => {
     getContext(username, contextId);
     validatePlacement(contextId, input);
     const now = new Date().toISOString();
-    const entry: InventoryEntry = { ...input, id: randomUUID(), contextId, createdAt: now, updatedAt: now };
+    const entry: InventoryEntry = { ...input, id: newId(), contextId, createdAt: now, updatedAt: now };
     db().prepare(`INSERT INTO inventory_entries
       (id, contextId, parentId, kind, containerType, itemType, name, label, description, quantity, unit, minQuantity, sku, barcode, createdAt, updatedAt)
       VALUES (@id, @contextId, @parentId, @kind, @containerType, @itemType, @name, @label, @description, @quantity, @unit, @minQuantity, @sku, @barcode, @createdAt, @updatedAt)`)
@@ -189,7 +211,7 @@ export function createEntry(username: string, contextId: string, input: EntryInp
   })();
 }
 
-export function updateEntry(username: string, contextId: string, id: string, input: EntryInput): InventoryEntry {
+export function updateEntry(username: InventoryActor, contextId: string, id: string, input: EntryInput): InventoryEntry {
   return db().transaction(() => {
     getContext(username, contextId);
     getEntry(contextId, id);
@@ -202,7 +224,7 @@ export function updateEntry(username: string, contextId: string, id: string, inp
   })();
 }
 
-export function adjustStock(username: string, contextId: string, id: string, delta: number): InventoryEntry {
+export function adjustStock(username: InventoryActor, contextId: string, id: string, delta: number): InventoryEntry {
   return db().transaction(() => {
     getContext(username, contextId);
     const entry = getEntry(contextId, id);
@@ -217,7 +239,7 @@ export function adjustStock(username: string, contextId: string, id: string, del
   })();
 }
 
-export function deleteEntry(username: string, contextId: string, id: string): void {
+export function deleteEntry(username: InventoryActor, contextId: string, id: string): void {
   db().transaction(() => {
     getContext(username, contextId);
     getEntry(contextId, id);

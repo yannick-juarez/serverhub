@@ -1,8 +1,14 @@
+import type { MessageAttachment } from "../../api/messages";
+
 export interface Channel {
   id: string;
   name: string;
   description: string;
+  color?: string | null;
+  visibility?: "public" | "private";
+  memberIds?: string[];
   unread?: number;
+  createdAt?: string;
 }
 
 export interface Proposal {
@@ -19,7 +25,10 @@ export interface ChatMessage {
   authorUserId?: string;
   role: string;
   time: string;
+  /** ISO date; `time` is its short form. */
+  createdAt?: string;
   content: string;
+  attachments?: MessageAttachment[];
   ownership: "mine" | "their";
   system?: boolean;
   proposal?: Proposal;
@@ -32,15 +41,18 @@ export interface DirectMessage {
   userId: string;
   status: "online" | "away" | "offline";
   unread?: number;
+  createdAt?: string;
 }
 
 export interface GroupConversation {
   id: string;
   name: string;
   description?: string;
+  color?: string | null;
   members: number;
   memberIds: string[];
   unread?: number;
+  createdAt?: string;
 }
 
 export interface WorkspaceMember {
@@ -68,13 +80,7 @@ export type ContextTarget =
   | { kind: "direct"; id: string }
   | { kind: "group"; id: string };
 
-export type ContextMenuState = {
-  x: number;
-  y: number;
-  target: ContextTarget;
-} | null;
-
-export type RightPanelTab = "conversation" | "members" | "profile" | "channel-edit";
+export type RightPanelTab = "conversation" | "edit" | "profile";
 
 export type ProfilePreview = {
   id: string;

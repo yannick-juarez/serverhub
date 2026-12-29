@@ -14,5 +14,9 @@ export function errorHandler(
       ? (err as { statusCode: number }).statusCode
       : 500;
 
-  res.status(statusCode).json({ success: false, error: message });
+  const code = typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code: unknown }).code === 'string'
+    ? (err as { code: string }).code
+    : undefined;
+
+  res.status(statusCode).json({ success: false, error: message, ...(code && statusCode < 500 ? { code } : {}) });
 }

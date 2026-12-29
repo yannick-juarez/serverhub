@@ -4,20 +4,34 @@ import type { ToastInput } from "./useToast";
 
 export type NotificationOptions = {
   onNewMessage?: (message: WsNewMessage) => void;
+  onConversationsChanged?: () => void;
   getCurrentConversation?: () => { type: "channel" | "direct" | "group"; id: string } | null;
   getCurrentUsername?: () => string;
+  /** No toast nor system notification for this message; it still arrives through onNewMessage. */
+  isMuted?: (message: WsNewMessage) => boolean;
   getDisplayName?: (username: string) => string;
   onToastClickMessage?: (message: WsNewMessage) => void;
 };
 
-const showNativeNotification = (title: string, body: string) => {
+/** Provided by the desktop app (desktop/src/page-preload.ts), absent in a browser. */
+type DesktopBridge = { focus: () => void; notified: () => void };
+const desktop = (window as { polarstarDesktop?: DesktopBridge }).polarstarDesktop;
+
+const showNativeNotification = (title: string, body: string, onClick: () => void) => {
   if ("Notification" in window && Notification.permission === "granted") {
     try {
-      new Notification(title, {
+      const notification = new Notification(title, {
         body,
         icon: "/icon.png",
         requireInteraction: false,
       });
+      notification.onclick = () => {
+        window.focus();
+        desktop?.focus();
+        onClick();
+        notification.close();
+      };
+      desktop?.notified();
     } catch (error) {
       console.error("Failed to show notification:", error);
     }
@@ -54,6 +68,10 @@ export const useMessagesWebSocket = (
     connectWebSocket(workspaceId);
 
     const unsubscribe = onWebSocketMessage((event: WsMessageEvent) => {
+      if (event.type === "notification" && event.payload.kind === "conversations_changed") {
+        optionsRef.current.onConversationsChanged?.();
+        return;
+      }
       if (event.type !== "message") return;
 
       const message = event.payload as WsNewMessage;
@@ -68,7 +86,7 @@ export const useMessagesWebSocket = (
       const isFromOtherUser = message.author_username?.trim().toLowerCase() !== currentUsername?.trim().toLowerCase();
 
       const alreadyNotified = notifiedMessageIdsRef.current.has(message.message_id);
-      if (!alreadyNotified && isFromOtherUser) {
+      if (!alreadyNotified && isFromOtherUser && !optionsRef.current.isMuted?.(message)) {
         const conversationType = message.conversation_type === "direct" ? "DM" :
           message.conversation_type === "group" ? "Group" : "Channel";
         const senderDisplayName = optionsRef.current.getDisplayName?.(message.author_username) ?? message.author_username;
@@ -88,7 +106,7 @@ export const useMessagesWebSocket = (
         if (shouldShowNativeNotification) {
           const title = `${senderDisplayName} (${conversationType})`;
           const body = message.content.substring(0, 100);
-          showNativeNotification(title, body);
+          showNativeNotification(title, body, () => optionsRef.current.onToastClickMessage?.(message));
         }
 
         notifiedMessageIdsRef.current.add(message.message_id);
@@ -108,7 +126,6 @@ export const useMessagesWebSocket = (
       unsubscribe();
     };
   // Only reconnect when workspaceId changes, not on every render
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId]);
 
   // Disconnect cleanly when the component unmounts entirely

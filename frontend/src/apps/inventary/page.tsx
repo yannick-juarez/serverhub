@@ -2,16 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Cookies from 'js-cookie';
 import {
   HiOutlineArchiveBox, HiOutlineArrowPath, HiOutlineChevronRight,
-  HiOutlineFolder, HiOutlineMagnifyingGlass, HiOutlineMinus,
+  HiOutlineFolder, HiOutlineMinus,
   HiOutlinePencilSquare, HiOutlinePlus, HiOutlineTrash, HiOutlineXMark,
 } from 'react-icons/hi2';
 import * as api from '../../api/inventary';
 import type { ContextInput, EntryInput, EntryKind, InventoryContext, InventoryEntry } from '../../api/inventary';
-import Input from '../../components/Input';
 import useDocumentTitle from '../../hooks/useDocumentTitle';
+import Alert from '../../ui/Alert';
+import AppToolbar from '../../ui/AppToolbar';
 import Badge from '../../ui/Badge';
 import Button from '../../ui/Button';
-import { ContextEditor, EntryEditor, Modal } from './editors';
+import EmptyState from '../../ui/EmptyState';
+import SearchBar from '../../ui/SearchBar';
+import ScrollArea from '../../ui/ScrollArea';
+import LoadingView from '../../ui/LoadingView';
+import { app } from './app';
+import { ContextEditor, EntryEditor, EditorModal } from './editors';
 import { kindLabels, selectClass, usageLabels } from './labels';
 import { useAppHeader } from '../../components/Header/appHeader';
 import EntryIcon from './EntryIcon';
@@ -22,17 +28,17 @@ type Editor = { type: 'context'; context?: InventoryContext }
   | { type: 'entry'; entry?: InventoryEntry; kind: EntryKind };
 type Removal = { type: 'context'; context: InventoryContext } | { type: 'entry'; entry: InventoryEntry };
 
-function ContainerTree({ entries, parentId, currentId, onNavigate }: {
-  entries: InventoryEntry[]; parentId: string | null; currentId: string | null; onNavigate: (id: string) => void;
+function ContainerTree({ entries, parentId, currentId, disabled, onNavigate }: {
+  entries: InventoryEntry[]; parentId: string | null; currentId: string | null; disabled: boolean; onNavigate: (id: string) => void;
 }) {
   return (
     <ul className="space-y-1">
       {entries.filter((entry) => entry.kind === 'container' && entry.parentId === parentId).map((entry) => {
         const hasChildren = entries.some((child) => child.kind === 'container' && child.parentId === entry.id);
         const content = (
-          <button onClick={() => onNavigate(entry.id)} aria-current={currentId === entry.id ? 'location' : undefined}
-            className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-xs transition hover:bg-white/10 ${currentId === entry.id ? 'bg-emerald-500/10 text-emerald-200' : 'text-slate-300'}`}>
-            <EntryIcon entry={entry} className="h-4 w-4 shrink-0 text-emerald-300" />
+          <button disabled={disabled} onClick={() => onNavigate(entry.id)} aria-current={currentId === entry.id ? 'location' : undefined}
+            className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-xs transition hover:bg-white/10 focus-visible:outline focus-visible:outline-white/60 disabled:opacity-50 ${currentId === entry.id ? 'bg-white/10 text-white' : 'text-slate-300'}`}>
+            <EntryIcon entry={entry} className="h-4 w-4 shrink-0 text-slate-400" />
             <span className="truncate">{entry.name}</span>
           </button>
         );
@@ -44,7 +50,7 @@ function ContainerTree({ entries, parentId, currentId, onNavigate }: {
                   <span className="inline-flex w-[calc(100%-1rem)] align-middle">{content}</span>
                 </summary>
                 <div className="ml-3 border-l border-white/10 pl-2">
-                  <ContainerTree entries={entries} parentId={entry.id} currentId={currentId} onNavigate={onNavigate} />
+                  <ContainerTree entries={entries} parentId={entry.id} currentId={currentId} disabled={disabled} onNavigate={onNavigate} />
                 </div>
               </details>
             ) : content}
@@ -256,146 +262,124 @@ export default function InventaryPage() {
   });
 
   return (
-    <div className="relative h-full w-full overflow-auto bg-black text-white">
-      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-80 overflow-hidden">
-        <div className="absolute -left-20 -top-32 h-96 w-96 rounded-full bg-emerald-500/10 blur-3xl" />
-      </div>
-      <main className="relative mx-auto max-w-[1600px] px-5 py-3 lg:px-8 lg:py-4">
-        <header className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-          {current ? (
-            <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-              <button disabled={disabled} className="break-words text-emerald-200 hover:underline disabled:opacity-50" onClick={() => navigate(null)}>{current.name}</button>
-              {ancestors(parentId).map((entry) => <span key={entry.id} className="inline-flex min-w-0 items-center gap-2">
-                <HiOutlineChevronRight className="h-3 w-3 shrink-0 text-slate-600" />
-                <button disabled={disabled} className="inline-flex min-w-0 items-center gap-1.5 text-slate-300 hover:text-white disabled:opacity-50"
-                  aria-current={entry.id === parentId ? 'location' : undefined} onClick={() => navigate(entry.id)}>
-                  <EntryIcon entry={entry} className="h-4 w-4 shrink-0 text-emerald-300" /><span className="break-words">{entry.name}</span>
-                </button>
-              </span>)}
-            </nav>
-          ) : <span className="text-xs text-slate-400">No context selected</span>}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" disabled={disabled} onClick={() => void reload(contextId)} aria-label="Refresh" title="Refresh (R)">
-              <HiOutlineArrowPath className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            </Button>
-            {current && <>
-              {currentContainer && <Button variant="secondary" disabled={disabled} onClick={() => openEditor({ type: 'entry', entry: currentContainer, kind: currentContainer.kind })}>Edit container</Button>}
-              <Button variant="secondary" disabled={disabled} onClick={() => openEditor({ type: 'entry', kind: 'container' })}><HiOutlineFolder className="h-4 w-4" /> Container</Button>
-              <Button disabled={disabled} onClick={() => openEditor({ type: 'entry', kind: 'item' })}><HiOutlinePlus className="h-4 w-4" /> Add entry</Button>
-            </>}
-          </div>
-        </header>
+    <div className="h-full w-full overflow-auto bg-black text-white lg:overflow-hidden"
+      style={{ backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.12) 1px, transparent 1px)', backgroundSize: '26px 26px' }}>
+      <main className="flex min-h-full flex-col px-4 pt-1.5 sm:px-6 lg:h-full lg:min-h-0">
+        <AppToolbar title="Inventary" className="-mx-4 sm:-mx-6">
+          <SearchBar label="Search this context" className="min-w-[180px] flex-1" value={query} disabled={!current || headerDisabled}
+            onChange={(event) => setQuery(event.target.value)} placeholder="Name, SKU, barcode, notes, location..." />
+          <select aria-label="Filter by type" className={`${selectClass} !w-auto`} value={kind} disabled={!current || headerDisabled} onChange={(event) => setKind(event.target.value)}>
+            <option value="">All types</option>
+            {Object.entries(kindLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            <optgroup label="Item types">
+              {Object.entries(itemTypes).filter(([value]) => value !== 'document')
+                .map(([value, definition]) => <option key={value} value={`item:${value}`}>{definition.label}</option>)}
+            </optgroup>
+          </select>
+          <Button variant="secondary" disabled={!current || headerDisabled} aria-pressed={lowOnly} onClick={() => setLowOnly(!lowOnly)}
+            className={lowOnly ? 'border-amber-300/40 text-amber-200' : ''}>Low stock ({lowCount})</Button>
+          <Button variant="secondary" disabled={headerDisabled} onClick={() => void reload(contextId)} aria-label="Refresh" title="Refresh (R)">
+            <HiOutlineArrowPath className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </Button>
+          {current && <>
+            <Button variant="secondary" disabled={headerDisabled} onClick={() => openEditor({ type: 'entry', kind: 'container' })}><HiOutlineFolder className="h-4 w-4" /> Container</Button>
+            <Button disabled={headerDisabled} onClick={() => openEditor({ type: 'entry', kind: 'item' })}><HiOutlinePlus className="h-4 w-4" /> Add entry</Button>
+          </>}
+        </AppToolbar>
 
-        {error && !editor && !removal && (
-          <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300/30 bg-red-500/10 p-4 text-sm text-red-200">
-            {error}<Button variant="secondary" disabled={disabled} onClick={() => void reload(contextId)}>Retry</Button>
-          </div>
-        )}
-        {loading && <p role="status" className="mb-4 text-sm text-slate-400">Loading inventory...</p>}
+        {error && !editor && !removal && <div className="mt-3 rounded-lg bg-black">
+          <Alert tone="danger" title={error} action={<Button size="sm" variant="secondary" disabled={disabled} onClick={() => void reload(contextId)}>Retry</Button>} />
+        </div>}
 
-        <div className="grid items-start gap-5 lg:grid-cols-[250px_minmax(0,1fr)]" aria-busy={loading}>
-          <aside className="min-w-0 rounded-xl border border-white/10 bg-white/[0.02]">
-            <div className="border-b border-white/10 p-4">
+        <div className="-mx-4 flex min-w-0 flex-1 flex-col bg-black sm:-mx-6 lg:min-h-0 lg:flex-row" aria-busy={loading}>
+          <aside aria-label="Containers" className="flex min-w-0 flex-col border-b border-white/10 lg:w-56 lg:shrink-0 lg:border-b-0 lg:border-r">
+            <div className="shrink-0 border-b border-white/10 px-4 py-3">
               <h2 className="text-xs font-semibold uppercase tracking-widest text-slate-400">Containers</h2>
             </div>
             {!current && !loading && <p className="p-4 text-xs text-slate-500">Choose or create a context in the header.</p>}
             {current && !loading && (
-              <nav aria-label="Container tree" className="border-t border-white/10 p-3">
-                <button className="mb-2 flex items-center gap-2 px-2 py-2 text-xs font-semibold text-white" onClick={() => navigate(null)}>
-                  <HiOutlineArchiveBox className="h-4 w-4 text-emerald-300" /> Context root
+              <ScrollArea label="Containers navigation" className="max-h-56 lg:max-h-none lg:flex-1" contentClassName="p-3">
+              <nav aria-label="Container tree">
+                <button disabled={headerDisabled} aria-current={parentId === null ? 'location' : undefined} className={`mb-2 flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs font-semibold focus-visible:outline focus-visible:outline-white/60 disabled:opacity-50 ${parentId === null ? 'bg-white/10 text-white' : 'text-slate-300 hover:bg-white/10'}`} onClick={() => navigate(null)}>
+                  <HiOutlineArchiveBox className="h-4 w-4 text-slate-400" /> Context root
                 </button>
-                <div className="max-h-[55vh] overflow-auto">
-                  <ContainerTree entries={entries} parentId={null} currentId={parentId} onNavigate={navigate} />
-                </div>
+                <ContainerTree entries={entries} parentId={null} currentId={parentId} disabled={headerDisabled} onNavigate={navigate} />
               </nav>
+              </ScrollArea>
             )}
           </aside>
 
-          <section className="min-w-0">
-            {!current ? (
-              <div className="rounded-xl border border-dashed border-white/15 bg-white/[0.02] px-6 py-20 text-center">
-                <HiOutlineArchiveBox className="mx-auto mb-4 h-12 w-12 text-emerald-300/60" />
-                <h2 className="text-lg font-semibold">No context selected</h2>
-                <p className="mx-auto mt-3 max-w-lg text-sm leading-relaxed text-slate-400">
-                  Select or create a context to manage containers, objects and documents
-                  in a structured hierarchy.
-                </p>
-                <Button className="mt-6" disabled={disabled} onClick={() => openEditor({ type: 'context' })}>Create a context</Button>
-              </div>
+          <section aria-label="Inventory contents" className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+              {current ? (
+                <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                  <button disabled={headerDisabled} className="break-words text-slate-300 hover:text-white hover:underline disabled:opacity-50" onClick={() => navigate(null)}>{current.name}</button>
+                  {ancestors(parentId).map((entry) => <span key={entry.id} className="inline-flex min-w-0 items-center gap-2">
+                    <HiOutlineChevronRight className="h-3 w-3 shrink-0 text-slate-600" />
+                    <button disabled={headerDisabled} className="inline-flex min-w-0 items-center gap-1.5 text-slate-300 hover:text-white disabled:opacity-50"
+                      aria-current={entry.id === parentId ? 'location' : undefined} onClick={() => navigate(entry.id)}>
+                      <EntryIcon entry={entry} className="h-4 w-4 shrink-0 text-slate-400" /><span className="break-words">{entry.name}</span>
+                    </button>
+                  </span>)}
+                </nav>
+              ) : <span className="text-xs text-slate-400">No context selected</span>}
+              {currentContainer && <Button size="sm" variant="secondary" disabled={headerDisabled} onClick={() => openEditor({ type: 'entry', entry: currentContainer, kind: currentContainer.kind })}>Edit container</Button>}
+            </div>
+            <ScrollArea label="Inventory list" className="min-h-48 lg:flex-1" contentClassName="p-4">
+            {loading ? <LoadingView app={app} title="Inventory" step="Loading inventory…" className="min-h-[60vh]" /> : !current ? (
+              <div className="rounded-lg bg-black"><EmptyState icon={<HiOutlineArchiveBox />} className="min-h-[40vh] justify-center"
+                title="No context selected" description="Select or create a context to manage containers, objects and documents in a structured hierarchy."
+                action={<Button disabled={disabled} onClick={() => openEditor({ type: 'context' })}>Create a context</Button>} /></div>
             ) : (
-              <div className={loading ? 'pointer-events-none opacity-50' : ''}>
-                <div className="rounded-xl border border-white/10 bg-white/[0.02]">
-                  <div className="flex flex-wrap items-center gap-3 border-b border-white/10 p-4">
-                    <label className="relative min-w-[180px] flex-1">
-                      <span className="sr-only">Search this context</span>
-                      <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, SKU, barcode, notes, location..." />
-                      <HiOutlineMagnifyingGlass aria-hidden="true" className="pointer-events-none absolute right-3 top-2 h-4 w-4 text-slate-500" />
-                    </label>
-                    <select aria-label="Filter by type" className={`${selectClass} !w-auto`} value={kind} onChange={(event) => setKind(event.target.value)}>
-                      <option value="">All types</option>
-                      {Object.entries(kindLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                      <optgroup label="Item types">
-                        {Object.entries(itemTypes).filter(([value]) => value !== 'document')
-                          .map(([value, definition]) => <option key={value} value={`item:${value}`}>{definition.label}</option>)}
-                      </optgroup>
-                    </select>
-                    <Button variant="secondary" aria-pressed={lowOnly} onClick={() => setLowOnly(!lowOnly)}
-                      className={lowOnly ? 'border-amber-300/40 text-amber-200' : ''}>Low stock ({lowCount})</Button>
-                  </div>
-                  {searching && <p className="px-4 pt-3 text-xs text-slate-400">Searching the entire context · {visible.length} result(s)</p>}
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="text-[11px] uppercase tracking-wider text-slate-500">
-                        <tr><th className="p-4 font-medium">Entry</th><th className="p-4 font-medium">References</th><th className="p-4 font-medium">Stock</th><th className="p-4 font-medium"><span className="sr-only">Actions</span></th></tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {visible.map((entry) => <tr key={entry.id} className={selectedId === entry.id ? 'bg-emerald-500/[0.07]' : 'hover:bg-white/[0.03]'}>
-                          <td className="min-w-[220px] p-4">
-                            <button onClick={() => entry.kind === 'container' ? navigate(entry.id) : setSelectedId(entry.id)} className="flex items-center gap-3 text-left">
-                              <span className="rounded-lg border border-white/10 bg-white/5 p-2"><EntryIcon entry={entry} className={`h-5 w-5 ${entry.kind === 'container' ? 'text-emerald-300' : 'text-slate-300'}`} /></span>
-                              <span><span className="block break-words text-sm font-medium text-slate-100">{entry.name}</span>
-                                <span className="mt-1 block text-[11px] text-slate-500">{entry.label || (entry.kind === 'container' ? containerTypes[entry.containerType ?? 'folder'].label : itemTypes[entry.itemType ?? (entry.kind === 'document' ? 'document' : 'object')].label)}{searching ? ` · ${path(entry.parentId)}` : ''}</span></span>
-                            </button>
-                          </td>
-                          <td className="p-4 font-mono text-[11px] text-slate-400">
-                            <span className="block">{entry.sku || '—'}</span>
-                            {entry.barcode && <span className="mt-1 block">{entry.barcode}</span>}
-                          </td>
-                          <td className="whitespace-nowrap p-4">
-                            {entry.kind === 'container' ? <span className="text-slate-500">{entries.filter((child) => child.parentId === entry.id).length} entries</span>
-                              : <div className="flex flex-wrap items-center gap-2"><span>{number(entry.quantity)} {entry.unit}</span>{isLow(entry) && <Badge tone={entry.quantity === 0 ? 'danger' : 'warning'}>{entry.quantity === 0 ? 'Out of stock' : 'Low stock'}</Badge>}</div>}
-                          </td>
-                          <td className="p-4">
-                            <div className="flex justify-end gap-2">
-                              <Button variant="secondary" disabled={disabled} aria-label={`Edit ${entry.name}`} onClick={() => openEditor({ type: 'entry', entry, kind: entry.kind })}><HiOutlinePencilSquare className="h-4 w-4" /></Button>
-                              <Button variant="destructive" disabled={disabled} aria-label={`Delete ${entry.name}`} onClick={() => openRemoval({ type: 'entry', entry })}><HiOutlineTrash className="h-4 w-4" /></Button>
-                            </div>
-                          </td>
-                        </tr>)}
-                      </tbody>
-                    </table>
-                  </div>
-                  {!visible.length && <div className="px-6 py-14 text-center">
-                    {currentContainer ? <EntryIcon entry={currentContainer} className="mx-auto mb-3 h-9 w-9 text-slate-600" />
-                      : <HiOutlineFolder className="mx-auto mb-3 h-9 w-9 text-slate-600" />}
-                    <p className="text-sm text-slate-300">{searching || kind ? 'No entries match these filters.' : 'This container is empty.'}</p>
-                    <p className="mt-2 text-xs text-slate-500">{searching || kind ? 'Try another name, SKU or barcode.' : 'Add a container to create a level, or an item / document to catalog it.'}</p>
-                  </div>}
-                </div>
-                {selected && selected.kind !== 'container' && <section aria-label={`Record: ${selected.name}`} className="mt-5 rounded-xl border border-emerald-300/20 bg-emerald-500/[0.03] p-5">
+              <div>
+                  {searching && <p className="mb-3 text-xs text-slate-400">Searching the entire context · {visible.length} result(s)</p>}
+                  {visible.length > 0 && <ul aria-label="Entries" className="divide-y divide-white/10">
+                    {visible.map((entry) => <li key={entry.id} className={`flex flex-wrap items-center gap-3 px-2 py-3 transition ${selectedId === entry.id ? 'bg-white/[0.07]' : 'hover:bg-white/[0.03]'}`}>
+                      <button disabled={headerDisabled} aria-pressed={entry.kind === 'container' ? undefined : selectedId === entry.id}
+                        onClick={() => entry.kind === 'container' ? navigate(entry.id) : setSelectedId(entry.id)}
+                        className="flex min-w-0 flex-1 basis-44 items-center gap-3 text-left focus-visible:outline focus-visible:outline-white/60 disabled:opacity-50">
+                        <span className="rounded-lg border border-white/10 bg-white/5 p-2"><EntryIcon entry={entry} className="h-5 w-5 text-slate-300" /></span>
+                        <span className="min-w-0"><span className="block break-words text-sm font-medium text-slate-100">{entry.name}</span>
+                          <span className="mt-1 block break-words text-xs text-slate-500">{entry.label || (entry.kind === 'container' ? containerTypes[entry.containerType ?? 'folder'].label : itemTypes[entry.itemType ?? (entry.kind === 'document' ? 'document' : 'object')].label)}{searching ? ` · ${path(entry.parentId)}` : ''}</span></span>
+                      </button>
+                      {(entry.sku || entry.barcode) && <span className="min-w-0 break-all font-mono text-[11px] text-slate-400">{[entry.sku, entry.barcode].filter(Boolean).join(' · ')}</span>}
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {entry.kind === 'container' ? <span className="text-slate-500">{entries.filter((child) => child.parentId === entry.id).length} entries</span>
+                          : <><span>{number(entry.quantity)} {entry.unit}</span>{isLow(entry) && <Badge tone={entry.quantity === 0 ? 'danger' : 'warning'}>{entry.quantity === 0 ? 'Out of stock' : 'Low stock'}</Badge>}</>}
+                      </div>
+                      <div className="ml-auto flex shrink-0 gap-2">
+                        <Button size="sm" variant="secondary" disabled={headerDisabled} aria-label={`Edit ${entry.name}`} onClick={() => openEditor({ type: 'entry', entry, kind: entry.kind })}><HiOutlinePencilSquare className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="destructive" disabled={headerDisabled} aria-label={`Delete ${entry.name}`} onClick={() => openRemoval({ type: 'entry', entry })}><HiOutlineTrash className="h-4 w-4" /></Button>
+                      </div>
+                    </li>)}
+                  </ul>}
+                  {!visible.length && <EmptyState
+                    icon={currentContainer ? <EntryIcon entry={currentContainer} className="h-5 w-5" /> : <HiOutlineFolder />}
+                    title={searching || kind ? 'No entries match these filters.' : 'This container is empty.'}
+                    description={searching || kind ? 'Try another name, SKU or barcode.' : 'Add a container to create a level, or an item / document to catalog it.'}
+                    action={searching || kind ? <Button variant="secondary" disabled={headerDisabled} onClick={() => { setQuery(''); setKind(''); setLowOnly(false); }}>Clear filters</Button> : undefined} />}
+              </div>
+            )}
+            </ScrollArea>
+          </section>
+          {editor?.type === 'entry' ? <aside aria-label={editor.entry ? 'Edit entry' : 'Create entry'} className="flex min-h-0 min-w-0 flex-col border-t border-white/10 bg-black lg:w-[min(40%,32rem)] lg:shrink-0 lg:border-l lg:border-t-0">
+            <EntryEditor entry={editor.entry} parentId={parentId} initialKind={editor.kind}
+              entries={entries} path={path} busy={busy} error={error} onClose={() => { setEditor(null); setError(''); }} onSave={saveEntry} />
+          </aside> : selected && selected.kind !== 'container' && <aside aria-label={`Record: ${selected.name}`} className="flex min-h-0 min-w-0 flex-col border-t border-white/10 bg-black lg:w-[min(40%,32rem)] lg:shrink-0 lg:border-l lg:border-t-0">
+                <ScrollArea label="Entry details" className="max-h-[70vh] lg:max-h-none lg:flex-1" contentClassName="p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
-                      <EntryIcon entry={selected} className="h-6 w-6 shrink-0 text-emerald-300" />
+                      <span className="rounded-lg border border-white/10 bg-white/5 p-3"><EntryIcon entry={selected} className="h-6 w-6 shrink-0 text-slate-300" /></span>
                       <div className="min-w-0"><h3 className="break-words text-lg font-semibold">{selected.name}</h3><p className="mt-1 text-xs text-slate-400">{path(selected.parentId)}</p></div>
                     </div>
                     <Button variant="secondary" aria-label="Close record" onClick={() => setSelectedId(null)}><HiOutlineXMark className="h-4 w-4" /></Button>
                   </div>
                   {selected.description && <p className="mt-4 whitespace-pre-wrap break-words text-sm text-slate-300">{selected.description}</p>}
-                  <dl className="my-5 grid grid-cols-2 gap-4 text-xs sm:grid-cols-4">
-                    <div><dt className="text-slate-500">Item type / category</dt><dd className="mt-1 break-words">{itemTypes[selected.itemType ?? (selected.kind === 'document' ? 'document' : 'object')].label}{selected.label ? ` · ${selected.label}` : ''}</dd></div>
-                    <div><dt className="text-slate-500">SKU</dt><dd className="mt-1 break-all font-mono">{selected.sku || 'Not specified'}</dd></div>
-                    <div><dt className="text-slate-500">Barcode</dt><dd className="mt-1 break-all font-mono">{selected.barcode || 'Not specified'}</dd></div>
-                    <div><dt className="text-slate-500">Low-stock threshold</dt><dd className="mt-1">{number(selected.minQuantity)} {selected.unit}</dd></div>
+                  <dl className="my-5 grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+                    <div><dt className="text-slate-300">Item type / category</dt><dd className="mt-2 min-h-8 rounded-md border border-gray-500/10 bg-white/5 px-3 py-2 break-words">{itemTypes[selected.itemType ?? (selected.kind === 'document' ? 'document' : 'object')].label}{selected.label ? ` · ${selected.label}` : ''}</dd></div>
+                    <div><dt className="text-slate-300">SKU</dt><dd className="mt-2 min-h-8 rounded-md border border-gray-500/10 bg-white/5 px-3 py-2 break-all font-mono">{selected.sku || 'Not specified'}</dd></div>
+                    <div><dt className="text-slate-300">Barcode</dt><dd className="mt-2 min-h-8 rounded-md border border-gray-500/10 bg-white/5 px-3 py-2 break-all font-mono">{selected.barcode || 'Not specified'}</dd></div>
+                    <div><dt className="text-slate-300">Low-stock threshold</dt><dd className="mt-2 min-h-8 rounded-md border border-gray-500/10 bg-white/5 px-3 py-2">{number(selected.minQuantity)} {selected.unit}</dd></div>
                   </dl>
                   <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
                     <div className="flex items-center gap-3">
@@ -406,16 +390,12 @@ export default function InventaryPage() {
                     <Button variant="secondary" disabled={disabled} onClick={() => openEditor({ type: 'entry', entry: selected, kind: selected.kind })}>Edit / move</Button>
                   </div>
                   <p className="mt-3 text-[11px] text-slate-500">Updated {new Date(selected.updatedAt).toLocaleString('en-US')} · For precise adjustments, use “Edit / move”.</p>
-                </section>}
-              </div>
-            )}
-          </section>
+                </ScrollArea>
+          </aside>}
         </div>
       </main>
       {editor?.type === 'context' && <ContextEditor context={editor.context} busy={busy} error={error} onClose={() => { setEditor(null); setError(''); }} onSave={saveContext} />}
-      {editor?.type === 'entry' && <EntryEditor entry={editor.entry} parentId={parentId} initialKind={editor.kind}
-        entries={entries} path={path} busy={busy} error={error} onClose={() => { setEditor(null); setError(''); }} onSave={saveEntry} />}
-      {removal && <Modal title={removal.type === 'context' ? 'Delete this context?' : 'Delete this entry?'} busy={busy} error={error} onClose={() => { setRemoval(null); setError(''); }}>
+      {removal && <EditorModal title={removal.type === 'context' ? 'Delete this context?' : 'Delete this entry?'} busy={busy} error={error} onClose={() => { setRemoval(null); setError(''); }}>
         <p className="break-words text-sm text-slate-300">
           {removal.type === 'context'
             ? `“${removal.context.name}” and all its contents will be permanently deleted, including containers and records.`
@@ -425,7 +405,7 @@ export default function InventaryPage() {
           <Button variant="secondary" disabled={busy} onClick={() => { setRemoval(null); setError(''); }}>Cancel</Button>
           <Button variant="destructive" loading={busy} onClick={remove}>Delete permanently</Button>
         </div>
-      </Modal>}
+      </EditorModal>}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { newId } from '../storage/ids';
 import { readStorage, updateStorage, type RequestFolderRecord, type SqlRequestRecord } from '../storage/storage.service';
 
 export async function getRequestLibrary(dbId: string): Promise<{
@@ -20,7 +20,7 @@ export async function createRequestFolder(payload: {
 }): Promise<RequestFolderRecord> {
   const now = new Date().toISOString();
   const folder: RequestFolderRecord = {
-    request_folder_id: randomUUID(),
+    request_folder_id: newId(),
     db_id: payload.db_id,
     folder_name: payload.folder_name,
     folder_description: payload.folder_description ?? null,
@@ -85,7 +85,7 @@ export async function createSqlRequest(payload: {
   const now = new Date().toISOString();
 
   const item: SqlRequestRecord = {
-    request_id: randomUUID(),
+    request_id: newId(),
     db_id: payload.db_id,
     request_name: payload.request_name,
     request_description: payload.request_description ?? null,

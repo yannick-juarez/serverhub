@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/asyncHandler';
+import { environmentParam } from '../../middleware/environment';
 import {
   handleCreateWorkspaceChannel,
   handleCreateWorkspaceConversationMessage,
@@ -12,6 +13,7 @@ import {
   handleDeleteWorkspaceDirectConversation,
   handleDeleteWorkspaceGroupConversation,
   handleGetWorkspaceState,
+  handleGetWorkspaceAttachment,
   handleMarkWorkspaceConversationRead,
   handleUpdateWorkspaceChannel,
   handleUpdateWorkspaceGroupConversation,
@@ -20,7 +22,9 @@ import {
 const router = Router();
 
 router.use(requireAuth);
+router.param('workspaceId', environmentParam('messages'));
 router.get('/workspaces/:workspaceId/state', asyncHandler(handleGetWorkspaceState));
+router.get('/workspaces/:workspaceId/attachments/:attachmentId', asyncHandler(handleGetWorkspaceAttachment));
 router.post('/workspaces/:workspaceId/channels', asyncHandler(handleCreateWorkspaceChannel));
 router.patch('/workspaces/:workspaceId/channels/:channelId', asyncHandler(handleUpdateWorkspaceChannel));
 router.delete('/workspaces/:workspaceId/channels/:channelId', asyncHandler(handleDeleteWorkspaceChannel));

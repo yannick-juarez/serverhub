@@ -1,71 +1,81 @@
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import Cookies from "js-cookie";
 
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import Header from "./Header";
 import SideDock from "./SideDock";
 import Footer from "./Footer";
 import AppHeaderProvider from "./Header/AppHeaderProvider";
+import MediaViewerProvider from "./MediaViewer/MediaViewer";
+import DisplaySettingsProvider from "../core/DisplaySettingsProvider";
 
-import { getStoredWorkspaceSettings, WORKSPACE_SETTINGS_UPDATED_EVENT, type WorkspaceSettings } from "../data/workspaces";
+import { useEnvironments } from "../core/environments/context";
+import { saveLastVisitedPath } from "../core/lastVisitedPath";
+import {
+  AppDisabledPanel,
+  EnvironmentLoadError,
+  EnvironmentLoading,
+  EnvironmentOnboarding,
+} from "../core/environments/EnvironmentScreens";
 
-const ProtectedRoute = ({ children, opaque = true }: { children: ReactNode, opaque?: boolean }) => {
+type ProtectedRouteProps = {
+  children: ReactNode;
+  opaque?: boolean;
+  /** Application rendered by this route; it is replaced by a notice when disabled in the active environment. */
+  appId?: string;
+  standalone?: boolean;
+  /** Part of the shell (the Desktop): a status bar without app title or menus, filling the screen, never disabled. */
+  native?: boolean;
+};
+
+const ProtectedRoute = ({ children, opaque = true, appId, standalone = false, native = false }: ProtectedRouteProps) => {
   opaque = opaque ?? true;
 
   const token = Cookies.get("token");
-
-  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings>(() => getStoredWorkspaceSettings());
-
-  useEffect(() => {
-    const sync = () => setWorkspaceSettings(getStoredWorkspaceSettings());
-    window.addEventListener(WORKSPACE_SETTINGS_UPDATED_EVENT, sync as EventListener);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(WORKSPACE_SETTINGS_UPDATED_EVENT, sync as EventListener);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
-
-  const selectedWorkspace = useMemo(
-    () =>
-      workspaceSettings.workspaces.find((ws) => ws.id === localStorage.getItem("selectedWorkspaceId")) ||
-      workspaceSettings.workspaces[0],
-    [workspaceSettings],
-  );
-  const selectedBanner = useMemo(
-    () => workspaceSettings.banners.find((banner) => banner.id === selectedWorkspace?.bannerId) ?? null,
-    [workspaceSettings.banners, selectedWorkspace?.bannerId],
-  );
+  const { status, error, active, refresh, isAppEnabled } = useEnvironments();
+  const { pathname, search, hash } = useLocation();
+  const selectedBanner = active?.banner ?? null;
 
   const isFooterVisible = false;
+  const isContained = native || ["situations", "map", "sat", "graph", "feeds", "globe"].includes(appId ?? "");
+  const canVisit = Boolean(token && status === "ready" && active && (!appId || isAppEnabled(appId)));
+
+  useEffect(() => {
+    if (canVisit) {
+      saveLastVisitedPath(Cookies.get("user") ?? "", pathname + search + hash);
+    }
+  }, [canVisit, pathname, search, hash]);
 
   if (!token) {
     return <Navigate to="/login" />;
   }
 
-  return <AppHeaderProvider><div className="h-screen w-screen">
+  // Nothing environment-scoped may load before the active environment is known.
+  if (status === "idle" || status === "loading") return <EnvironmentLoading />;
+  if (status === "error") return <EnvironmentLoadError message={error} onRetry={() => void refresh()} />;
+  if (!active) return <EnvironmentOnboarding />;
+  if (standalone) return appId && !isAppEnabled(appId) ? <AppDisabledPanel appId={appId} /> : <>{children}</>;
+
+  return <DisplaySettingsProvider><AppHeaderProvider><MediaViewerProvider><div className="h-screen w-screen">
     <div className="flex flex-col gap-0 h-full w-screen">
       { selectedBanner &&
-        <div className={`w-full ${selectedBanner.background} z-50 text-xs text-center fixed ${selectedBanner.foreground}`}>
+        <div data-app-chrome="banner" className={`w-full ${selectedBanner.background} z-50 text-xs text-center fixed ${selectedBanner.foreground}`}>
             {selectedBanner.label}
         </div>
       }
-      <div className="flex flex-row w-full">
+      <div className="flex h-full min-h-0 w-full flex-row">
         <SideDock className={selectedBanner ? "mt-4 h-[calc(100vh-1rem)]" : "h-screen"} />
-        <div className={`overflow-y-auto flex flex-col w-full ${selectedBanner ? "pt-4" : ""}`}>
-          <Header opaque={opaque} />
-          <div className={`${selectedBanner 
-            ? isFooterVisible ? 'h-[calc(100vh-70px)]' : 'h-[calc(100vh-52px)]'
-            : isFooterVisible ? 'h-[calc(100vh-52px)]' : 'h-screen'
-            } overflow-y-auto`}>
-            {children}
+        <div className={`flex h-full min-h-0 min-w-0 w-full flex-col ${selectedBanner ? "pt-4" : ""}`}>
+          <Header opaque={opaque} statusOnly={native} />
+          <div className={`min-h-0 flex-1 ${isContained ? "overflow-hidden" : "overflow-y-auto"}`}>
+            {appId && !isAppEnabled(appId) ? <AppDisabledPanel appId={appId} /> : children}
           </div>
           {isFooterVisible && <Footer />}
         </div>
       </div>
     </div>
-  </div></AppHeaderProvider>;
+  </div></MediaViewerProvider></AppHeaderProvider></DisplaySettingsProvider>;
 }
 
 export default ProtectedRoute;

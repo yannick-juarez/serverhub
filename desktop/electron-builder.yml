@@ -1,0 +1,39 @@
+appId: eu.com.polarstar.desktop
+productName: Polarstar
+copyright: Copyright © Polarstar
+directories: { output: dist/release, buildResources: assets }
+files: [dist/app/**, shell/**, assets/icon.png, assets/star.svg, package.json]
+artifactName: Polarstar-${version}-${os}-${arch}.${ext}
+publish: null
+npmRebuild: false
+electronLanguages: [en, en-US, fr]
+protocols: [{ name: Polarstar, schemes: [polarstar] }]
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+
+mac:
+  icon: assets/icon-mac.png
+  category: public.app-category.productivity
+  target: [{ target: dmg, arch: [arm64, x64] }]
+  # Signed for this computer only. To distribute it: a Developer ID identity, hardenedRuntime and notarization.
+  identity: '-'
+  hardenedRuntime: false
+  extendInfo:
+    NSCameraUsageDescription: Feeds affiche la caméra de cet ordinateur.
+    NSLocationUsageDescription: Les cartes peuvent se centrer sur votre position.
+    NSLocationWhenInUseUsageDescription: Les cartes peuvent se centrer sur votre position.
+
+win:
+  icon: assets/icon.ico
+  target: [{ target: nsis, arch: [x64] }]
+nsis: { oneClick: true, perMachine: false }
+
+linux:
+  icon: assets/icon.png
+  category: Office
+  syncDesktopName: true
+  target: [{ target: AppImage, arch: [x64] }]

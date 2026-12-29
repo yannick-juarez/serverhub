@@ -25,6 +25,8 @@ before(async () => {
   const storage = await import('../src/modules/storage/db');
   closeDb = storage.closeDb;
   secret = config.jwt.secret;
+  const { createUser } = await import('../src/modules/users/users.service');
+  for (const name of ['alice', 'bob']) await createUser(name, 'password', 'none');
   const app = express();
   app.use(express.json());
   app.use('/api/inventary', inventaryRouter);

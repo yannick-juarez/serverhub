@@ -1,24 +1,49 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Cookies from "js-cookie";
-import { FaMagnifyingGlass, FaUserGroup } from "react-icons/fa6";
+import { FaUserGroup } from "react-icons/fa6";
 import {
   HiOutlineArrowDown,
-  HiMiniEllipsisVertical,
+  HiHashtag,
+  HiOutlineCheck,
+  HiOutlineUser,
+  HiOutlineBell,
+  HiOutlineBellSlash,
+  HiOutlineBookmark,
+  HiOutlineBookmarkSlash,
   HiOutlineChatBubbleLeftRight,
   HiOutlineInformationCircle,
-  HiOutlineHashtag,
   HiOutlineLockClosed,
   HiOutlinePencilSquare,
-  HiOutlinePaperAirplane,
   HiOutlinePhone,
-  HiOutlinePlusSmall,
+  HiOutlinePlus,
   HiOutlineTrash,
   HiOutlineVideoCamera,
 } from "react-icons/hi2";
+import { LuPanelLeftClose, LuPanelLeftOpen, LuPanelRightClose, LuPanelRightOpen } from "react-icons/lu";
 import useDocumentTitle from "../../hooks/useDocumentTitle";
 import { useMessagesWebSocket } from "../../hooks/useMessagesWebSocket";
 import { ToastContainer } from "../../components/ToastContainer";
+import { useEnvironments } from "../../core/environments/context";
+import { useAppHeader } from "../../components/Header/appHeader";
 import { useToast } from "../../hooks/useToast";
+import { getPreferences, patchPreferences } from "../../api/settings";
+import Alert from "../../ui/Alert";
+import AppToolbar from "../../ui/AppToolbar";
+import Badge from "../../ui/Badge";
+import Button from "../../ui/Button";
+import ConfirmDialog from "../../ui/ConfirmDialog";
+import { ContextMenuArea, ContextMenuButton, type ContextMenuItems } from "../../ui/ContextMenu";
+import Modal from "../../ui/Modal";
+import ScrollArea from "../../ui/ScrollArea";
+import SearchBar from "../../ui/SearchBar";
+import SegmentedControl from "../../ui/SegmentedControl";
+import Select from "../../ui/Select";
+import ShortcutKey from "../../ui/ShortcutKey";
+import Skeleton from "../../ui/Skeleton";
+import { UserAvatarShapeContext } from "../../ui/userAvatarContext";
+import EmptyState from "../../ui/EmptyState";
+import { UserAvatar, UserRow } from "../../ui/Users";
+import type { FilePickerItem, FilePickerProps } from "../../ui/FilePicker";
 import {
   createWorkspaceConversationMessage,
   createWorkspaceChannel,
@@ -34,39 +59,51 @@ import {
   type WorkspaceApiMessage,
 } from "../../api/messages";
 import type { WsNewMessage } from "../../api/websocket";
-import MessageBubble from "./components/MessageBubble";
+import Composer from "./components/Composer";
+import ConversationFields from "./components/ConversationFields";
+import MessageTimeline from "./components/MessageTimeline";
+import QuickAccess from "./components/QuickAccess";
 import RightPanel from "./components/RightPanel";
-import sampleData from "./sample-data.json";
+import MemberPicker from "./components/MemberPicker";
+import ConversationDetailsPanel from "./components/right-panel/ConversationDetailsPanel";
+import ProfilePanel from "./components/right-panel/ProfilePanel";
 import type {
   Channel,
   ChatMessage,
   ChatMode,
-  ContextMenuState,
   ContextTarget,
   DirectMessage,
   GroupConversation,
   ProfilePreview,
   RightPanelTab,
   WorkspaceMember,
-  WorkspaceSample,
 } from "./types";
 
-const DEFAULT_WORKSPACE_ID = "demo";
-const SELECTED_WORKSPACE_STORAGE_KEY = "selectedWorkspaceId";
+const statusColor = { online: "#34d399", away: "#fbbf24", offline: "#6b7280" } as const;
+const unreadMeta = (unread?: number) => unread ? `${unread} new` : undefined;
 
-const { workspaces, avatarTones } = sampleData as unknown as {
-  workspaces: WorkspaceSample[];
-  avatarTones: string[];
-};
+/** Display preference of this browser, shared by all environments. */
+const QUICK_ACCESS_KEY = "messages_quick_access";
+/** Below this width the quick access covers the conversation instead of sitting beside it. */
+const isWideScreen = () => window.matchMedia("(min-width: 1024px)").matches;
 
-const readSelectedWorkspaceId = () => {
-  try {
-    const raw = window.localStorage.getItem(SELECTED_WORKSPACE_STORAGE_KEY);
-    return raw?.trim() || DEFAULT_WORKSPACE_ID;
-  } catch {
-    return DEFAULT_WORKSPACE_ID;
-  }
-};
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_ATTACHMENTS = 5;
+
+function readAttachment(file: File): Promise<{ name: string; content_type: string; data: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Unable to read ${file.name}.`));
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error(`Unable to read ${file.name}.`));
+        return;
+      }
+      resolve({ name: file.name, content_type: file.type || "application/octet-stream", data: reader.result.split(",")[1] });
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 // ── Main page ──────────────────────────────────────────────────────────────────
 export default function MessagesPage() {
@@ -74,8 +111,9 @@ export default function MessagesPage() {
 
   const { toasts, showToast, removeToast } = useToast();
 
-  const [query, setQuery] = useState("");
-  const [selectedWorkspaceId] = useState(() => readSelectedWorkspaceId());
+  // Conversations belong to the active environment (rendered only once it is resolved).
+  const { active: activeEnvironment } = useEnvironments();
+  const selectedWorkspaceId = activeEnvironment?.id ?? "";
 
   const displayNamesRef = useRef<Record<string, string>>({});
   const [displayNames, setDisplayNames] = useState<Record<string, string>>(() => {
@@ -93,61 +131,75 @@ export default function MessagesPage() {
     return displayNamesRef.current[trimmed] || displayNamesRef.current[trimmed.toLowerCase()] || trimmed;
   };
 
-  const activeWorkspace = useMemo(
-    () =>
-      workspaces.find((w) => w.id === selectedWorkspaceId) ??
-      workspaces.find((w) => w.id === DEFAULT_WORKSPACE_ID) ??
-      workspaces[0] ??
-      null,
-    [selectedWorkspaceId],
-  );
+  const workspaceScopeId = selectedWorkspaceId;
 
-  const channels = useMemo(() => activeWorkspace?.channels ?? [], [activeWorkspace]);
-  const sampleChannelMessages = useMemo(() => activeWorkspace?.channelMessages ?? {}, [activeWorkspace]);
-  const workspaceScopeId = activeWorkspace?.id ?? DEFAULT_WORKSPACE_ID;
-
-  const [channelsState, setChannelsState] = useState<Channel[]>(channels);
+  const [channelsState, setChannelsState] = useState<Channel[]>([]);
   const [directMessagesState, setDirectMessagesState] = useState<DirectMessage[]>([]);
   const [groupsState, setGroupsState] = useState<GroupConversation[]>([]);
 
   const [activeMode, setActiveMode] = useState<ChatMode>("channel");
-  const [activeChannelId, setActiveChannelId] = useState(channels[0]?.id ?? "");
+  const [activeChannelId, setActiveChannelId] = useState("");
   const [activeDirectId, setActiveDirectId] = useState("");
   const [activeGroupId, setActiveGroupId] = useState("");
 
-  const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
-  const [showQuickCreate, setShowQuickCreate] = useState(false);
+  const [search, setSearch] = useState("");
+  const [listFilter, setListFilter] = useState<"all" | "unread">("all");
+  /** `mode:id` of the conversations pinned to the top of the list, and of those without notifications. */
+  const [marks, setMarks] = useState<{ pinned: string[]; muted: string[] }>({ pinned: [], muted: [] });
+  const [pendingDelete, setPendingDelete] = useState<ContextTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [showNewChannelForm, setShowNewChannelForm] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelDescription, setNewChannelDescription] = useState("");
+  const [newChannelVisibility, setNewChannelVisibility] = useState<"public" | "private">("public");
+  const [newChannelMemberIds, setNewChannelMemberIds] = useState<string[]>([]);
+  const [newChannelColor, setNewChannelColor] = useState<string | null>("#38bdf8");
 
   const [showNewConversationForm, setShowNewConversationForm] = useState(false);
   const [newConversationUserId, setNewConversationUserId] = useState("");
+  const [newConversationQuery, setNewConversationQuery] = useState("");
 
   const [showNewGroupForm, setShowNewGroupForm] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupDescription, setNewGroupDescription] = useState("");
+  const [newGroupColor, setNewGroupColor] = useState<string | null>("#38bdf8");
   const [selectedGroupMemberIds, setSelectedGroupMemberIds] = useState<string[]>([]);
   const [membersState, setMembersState] = useState<WorkspaceMember[]>([]);
   const [channelMessagesState, setChannelMessagesState] = useState<Record<string, ChatMessage[]>>({});
   const [directConversationMessagesState, setDirectConversationMessagesState] = useState<Record<string, ChatMessage[]>>({});
   const [groupConversationMessagesState, setGroupConversationMessagesState] = useState<Record<string, ChatMessage[]>>({});
   const [composerText, setComposerText] = useState("");
+  const [composerFiles, setComposerFiles] = useState<File[]>([]);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [returnToSend, setReturnToSend] = useState(false);
+  const [preferenceLoading, setPreferenceLoading] = useState(true);
+  const [preferenceSaving, setPreferenceSaving] = useState(false);
+  const [preferenceError, setPreferenceError] = useState<string | null>(null);
+  const [preferenceAttempt, setPreferenceAttempt] = useState(0);
   const [loadingWorkspaceState, setLoadingWorkspaceState] = useState(false);
+  /** Workspace whose conversations were read: before that, nothing says there is no message. */
+  const [readyWorkspaceId, setReadyWorkspaceId] = useState<string | null>(null);
   const [workspaceStateError, setWorkspaceStateError] = useState<string | null>(null);
-  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showQuickAccess, setShowQuickAccess] = useState(() => isWideScreen() && localStorage.getItem(QUICK_ACCESS_KEY) !== "closed");
+  const toggleQuickAccess = useCallback(() => {
+    // On a small screen it is a temporary overlay: opening or closing it there is not a preference.
+    if (isWideScreen()) localStorage.setItem(QUICK_ACCESS_KEY, showQuickAccess ? "closed" : "open");
+    setShowQuickAccess(!showQuickAccess);
+  }, [showQuickAccess]);
+  const [showRightPanel, setShowRightPanel] = useState(isWideScreen);
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>("conversation");
   const [selectedProfile, setSelectedProfile] = useState<ProfilePreview | null>(null);
-  const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
-  const [editingChannelName, setEditingChannelName] = useState("");
-  const [editingChannelDescription, setEditingChannelDescription] = useState("");
+  const [editingConversation, setEditingConversation] = useState<{ kind: "channel" | "group"; id: string } | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editColor, setEditColor] = useState<string | null>(null);
+  const [editMemberIds, setEditMemberIds] = useState<string[]>([]);
+  const [formBusy, setFormBusy] = useState(false);
+  const formBusyRef = useRef(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
-  const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, Record<string, number>>>({
-    "msg-001": { "👍": 4, "🔥": 2 },
-    "msg-002": { "✅": 1, "🎯": 1 },
-    "msg-003": { "👀": 2 },
-  });
+  const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, Record<string, number>>>({});
   const processedWsMessageIdsRef = useRef<Set<string>>(new Set());
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const isMessageListAtBottomRef = useRef(true);
@@ -178,34 +230,24 @@ export default function MessagesPage() {
   }, []);
 
   useEffect(() => {
-    const normalizedSampleMessages = Object.entries(sampleChannelMessages).reduce(
-      (acc, [channelId, items]) => {
-        acc[channelId] = items ?? [];
-        return acc;
-      },
-      {} as Record<string, ChatMessage[]>,
-    );
-
-    setChannelsState(channels);
+    setChannelsState([]);
     setDirectMessagesState([]);
     setGroupsState([]);
     setMembersState([]);
-    setChannelMessagesState(normalizedSampleMessages);
+    setChannelMessagesState({});
     setDirectConversationMessagesState({});
     setGroupConversationMessagesState({});
     setActiveMode("channel");
-    setActiveChannelId(channels[0]?.id ?? "");
+    setActiveChannelId("");
     setActiveDirectId("");
     setActiveGroupId("");
     setRightPanelTab("conversation");
     setSelectedProfile(null);
-    setEditingChannelId(null);
-    setEditingChannelName("");
-    setEditingChannelDescription("");
+    setEditingConversation(null);
     setNewConversationUserId("");
     setNewGroupDescription("");
     setSelectedGroupMemberIds([]);
-  }, [channels, sampleChannelMessages, activeWorkspace?.id]);
+  }, [workspaceScopeId]);
 
   const currentUsername = useMemo(() => {
     const raw = Cookies.get("user") ?? "";
@@ -216,6 +258,68 @@ export default function MessagesPage() {
     () => membersState.find((member) => member.username.trim().toLowerCase() === currentUsername) ?? null,
     [membersState, currentUsername],
   );
+
+  const preferenceScope = currentMember && workspaceScopeId
+    ? `${encodeURIComponent(currentMember.id)}.${encodeURIComponent(workspaceScopeId)}`
+    : null;
+  const preferenceKey = preferenceScope && `messages.returnToSend.${preferenceScope}`;
+  const preferenceKeyRef = useRef(preferenceKey);
+  preferenceKeyRef.current = preferenceKey;
+
+  useEffect(() => {
+    let active = true;
+    setReturnToSend(false);
+    setMarks({ pinned: [], muted: [] });
+    setPreferenceError(null);
+    setPreferenceLoading(true);
+    if (!preferenceKey) return () => { active = false; };
+    getPreferences().then((preferences) => {
+      if (!active) return;
+      setReturnToSend(preferences[preferenceKey] === true);
+      const readList = (kind: "pinned" | "muted") => {
+        const saved: unknown = preferences[`messages.${kind}.${preferenceScope}`];
+        return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : [];
+      };
+      setMarks({ pinned: readList("pinned"), muted: readList("muted") });
+    }).catch((error: unknown) => {
+      if (active) setPreferenceError(error instanceof Error ? error.message : "Unable to load message settings.");
+    }).finally(() => {
+      if (active) setPreferenceLoading(false);
+    });
+    return () => { active = false; };
+  }, [preferenceKey, preferenceScope, preferenceAttempt]);
+
+  const saveReturnToSend = async (value: boolean) => {
+    if (!preferenceKey || preferenceSaving) return;
+    setPreferenceSaving(true);
+    setPreferenceError(null);
+    try {
+      await patchPreferences({ [preferenceKey]: value });
+      if (preferenceKeyRef.current === preferenceKey) setReturnToSend(value);
+    } catch (error) {
+      if (preferenceKeyRef.current === preferenceKey) {
+        setPreferenceError(error instanceof Error ? error.message : "Unable to save message settings.");
+      }
+    } finally {
+      setPreferenceSaving(false);
+    }
+  };
+
+  const marksDisabled = !preferenceKey || preferenceLoading || preferenceSaving || !!preferenceError;
+  const toggleMark = async (kind: "pinned" | "muted", conversationKey: string) => {
+    if (marksDisabled) return;
+    const list = marks[kind];
+    const next = list.includes(conversationKey) ? list.filter((item) => item !== conversationKey) : [...list, conversationKey];
+    setPreferenceSaving(true);
+    try {
+      await patchPreferences({ [`messages.${kind}.${preferenceScope}`]: next });
+      if (preferenceKeyRef.current === preferenceKey) setMarks((prev) => ({ ...prev, [kind]: next }));
+    } catch (error) {
+      showToast({ title: error instanceof Error ? error.message : "Unable to save the conversation settings.", type: "error" });
+    } finally {
+      setPreferenceSaving(false);
+    }
+  };
 
   const selectableMembers = useMemo(
     () => membersState.filter((member) => member.username.trim().toLowerCase() !== currentUsername),
@@ -232,7 +336,9 @@ export default function MessagesPage() {
       authorUserId: item.author_user_id,
       role: item.conversation_type === "channel" ? "Member" : item.conversation_type === "direct" ? "Direct" : "Group",
       time: Number.isNaN(ts.getTime()) ? "Now" : ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      createdAt: item.created_at,
       content: item.content,
+      attachments: item.attachments,
       ownership: author && author === currentUsername ? "mine" : "their",
     };
   }, [currentUsername]);
@@ -247,7 +353,11 @@ export default function MessagesPage() {
         id: channel.channel_id,
         name: channel.name,
         description: channel.description,
+        color: channel.color,
+        visibility: channel.visibility,
+        memberIds: channel.member_user_ids,
         unread: channel.unread,
+        createdAt: channel.created_at,
       }));
 
       const mappedDirectMessages: DirectMessage[] = data.direct_conversations.map((conversation) => {
@@ -259,6 +369,7 @@ export default function MessagesPage() {
           name: resolveDisplayName(conversation.other_username),
           status: otherUser?.is_active ? "online" : "offline",
           unread: conversation.unread,
+          createdAt: conversation.created_at,
         };
       });
 
@@ -266,9 +377,11 @@ export default function MessagesPage() {
         id: conversation.group_id,
         name: conversation.name,
         description: conversation.description,
+        color: conversation.color,
         members: conversation.member_user_ids.length,
         memberIds: conversation.member_user_ids,
         unread: conversation.unread,
+        createdAt: conversation.created_at,
       }));
 
       const mappedChannelMessages: Record<string, ChatMessage[]> = {};
@@ -313,6 +426,7 @@ export default function MessagesPage() {
       setDirectConversationMessagesState(mappedDirectConversationMessages);
       setGroupConversationMessagesState(mappedGroupConversationMessages);
       setMembersState(mappedMembers);
+      setReadyWorkspaceId(workspaceScopeId);
 
       if (mappedChannels.length > 0) {
         setActiveChannelId((prev) => (mappedChannels.some((channel) => channel.id === prev) ? prev : mappedChannels[0].id));
@@ -373,6 +487,7 @@ export default function MessagesPage() {
   }, [displayNames]);
 
   useMessagesWebSocket(workspaceScopeId, {
+    onConversationsChanged: () => { void loadWorkspaceState(); },
     getCurrentConversation: () => {
       if (activeMode === "channel") return { type: "channel", id: activeChannelId };
       if (activeMode === "direct") return { type: "direct", id: activeDirectId };
@@ -380,6 +495,7 @@ export default function MessagesPage() {
       return null;
     },
     getCurrentUsername: () => currentUsername,
+    isMuted: (message) => marks.muted.includes(`${message.conversation_type}:${message.conversation_id}`),
     getDisplayName: resolveDisplayName,
     onToastClickMessage: (message) => {
       setPendingConversationJump({ type: message.conversation_type, id: message.conversation_id });
@@ -402,7 +518,9 @@ export default function MessagesPage() {
         authorUsername: message.author_username,
         authorUserId: message.author_user_id,
         content: message.content,
-        time: new Date(message.created_at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
+        attachments: message.attachments,
+        time: new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        createdAt: message.created_at,
         ownership: message.author_username.trim().toLowerCase() === currentUsername ? "mine" : "their",
         role: "Workspace user",
         system: false,
@@ -483,17 +601,10 @@ export default function MessagesPage() {
 
   useEffect(() => {
     const close = () => {
-      setContextMenu(null);
-      setShowQuickCreate(false);
       setReactionPickerFor(null);
     };
-    const closeQuickCreate = () => setShowQuickCreate(false);
     window.addEventListener("click", close);
-    window.addEventListener("contextmenu", closeQuickCreate);
-    return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("contextmenu", closeQuickCreate);
-    };
+    return () => window.removeEventListener("click", close);
   }, []);
 
   const activeChannel = useMemo(
@@ -511,20 +622,6 @@ export default function MessagesPage() {
     [groupsState, activeGroupId],
   );
 
-  const visibleChannels = useMemo(() => {
-    const search = query.trim().toLowerCase();
-    if (!search) return channelsState;
-    return channelsState.filter(
-      (c) => c.name.toLowerCase().includes(search) || c.description.toLowerCase().includes(search),
-    );
-  }, [query, channelsState]);
-
-  const visibleGroups = useMemo(() => {
-    const search = query.trim().toLowerCase();
-    if (!search) return groupsState;
-    return groupsState.filter((g) => g.name.toLowerCase().includes(search));
-  }, [query, groupsState]);
-
   const directConversationByUserId = useMemo(() => {
     const map = new Map<string, DirectMessage>();
     directMessagesState.forEach((conversation) => {
@@ -532,17 +629,6 @@ export default function MessagesPage() {
     });
     return map;
   }, [directMessagesState]);
-
-  const visibleDirectMembers = useMemo(() => {
-    const search = query.trim().toLowerCase();
-    if (!search) return selectableMembers;
-    return selectableMembers.filter(
-      (member) =>
-        member.name.toLowerCase().includes(search) ||
-        member.role.toLowerCase().includes(search) ||
-        member.status.toLowerCase().includes(search),
-    );
-  }, [query, selectableMembers]);
 
   const activeMessages = useMemo(() => {
     if (activeMode === "channel") {
@@ -571,49 +657,35 @@ export default function MessagesPage() {
     }
     return `group:${activeGroup?.id ?? ""}`;
   }, [activeMode, activeChannel?.id, activeDirect?.id, activeGroup?.id]);
+  const activeConversationKeyRef = useRef(activeConversationKey);
+  activeConversationKeyRef.current = activeConversationKey;
+  useEffect(() => {
+    setComposerFiles([]);
+  }, [activeConversationKey, workspaceScopeId]);
 
-  // Stable tone per message id so colour doesn't flicker on re-render
-  const messageTones = useMemo(() => {
-    const map: Record<string, string> = {};
-    activeMessages.forEach((m) => {
-      if (!map[m.id]) {
-        map[m.id] = avatarTones[Math.abs(m.id.charCodeAt(0)) % avatarTones.length];
-      }
-    });
-    return map;
-  }, [activeMessages]);
+  const activeMembers = useMemo(() => {
+    if (activeMode === "direct") {
+      return membersState.filter((member) => activeDirect && (member.id === activeDirect.userId || member.id === currentMember?.id));
+    }
+    const memberIds = activeMode === "channel" ? activeChannel?.memberIds : activeGroup?.memberIds;
+    return membersState.filter((member) => memberIds?.includes(member.id));
+  }, [activeMode, activeChannel, activeDirect, activeGroup, membersState, currentMember]);
+  const activeAttachments = useMemo(
+    () => activeMessages.flatMap((message) => (message.attachments ?? []).map((attachment) => ({ attachment, message }))).reverse(),
+    [activeMessages],
+  );
+  const mentionNames = useMemo(
+    () => new Set(membersState.flatMap((member) => [member.username.trim().toLowerCase(), member.name.trim().toLowerCase()])),
+    [membersState],
+  );
 
-  const dmTones = useMemo(() => {
-    const map: Record<string, string> = {};
-    directMessagesState.forEach((dm) => {
-      map[dm.id] = avatarTones[Math.abs(dm.id.charCodeAt(0)) % avatarTones.length];
-    });
-    return map;
-  }, [directMessagesState]);
-
-  const groupTones = useMemo(() => {
-    const map: Record<string, string> = {};
-    groupsState.forEach((group) => {
-      map[group.id] = avatarTones[Math.abs(group.id.charCodeAt(0)) % avatarTones.length];
-    });
-    return map;
-  }, [groupsState]);
-
+  const workspacePending = readyWorkspaceId !== workspaceScopeId && !workspaceStateError;
   const activeTitle =
     activeMode === "channel"
-      ? `#${activeChannel?.name ?? "channel"}`
+      ? activeChannel?.name ?? "channel"
       : activeMode === "direct"
         ? activeDirect?.name ?? "Conversation"
         : activeGroup?.name ?? "Group";
-
-  const activeSubtitle =
-    activeMode === "channel"
-      ? activeChannel?.description ?? "Select a channel"
-      : activeMode === "direct"
-        ? activeDirect?.status === "online"
-          ? "Direct conversation • active now"
-          : "Direct conversation"
-        : activeGroup?.description || `${activeGroup?.members ?? 0} members`;
 
   const activeUnread =
     activeMode === "channel"
@@ -675,24 +747,32 @@ export default function MessagesPage() {
     });
   };
 
-  const openContextMenu = (
-    e: React.MouseEvent,
-    target: ContextTarget,
-  ) => {
-    e.preventDefault();
-    setShowQuickCreate(false);
-    setContextMenu({ x: e.clientX, y: e.clientY, target });
-  };
-
-  const openChannelEdit = (channelId: string) => {
-    const channel = channelsState.find((item) => item.id === channelId);
-    if (!channel) return;
-    setEditingChannelId(channelId);
-    setEditingChannelName(channel.name);
-    setEditingChannelDescription(channel.description);
-    setRightPanelTab("channel-edit");
+  const openConversationEdit = useCallback((kind: "channel" | "group", id: string) => {
+    if (formBusyRef.current) return;
+    const conversation = kind === "channel"
+      ? channelsState.find((item) => item.id === id)
+      : groupsState.find((item) => item.id === id);
+    if (!conversation) return;
+    setEditingConversation({ kind, id });
+    setEditName(conversation.name);
+    setEditDescription(conversation.description ?? "");
+    setEditColor(conversation.color ?? null);
+    setEditMemberIds([]);
+    setFormError(null);
+    setActiveMode(kind);
+    if (kind === "channel") setActiveChannelId(id);
+    else setActiveGroupId(id);
+    setRightPanelTab("edit");
     setShowRightPanel(true);
-  };
+  }, [channelsState, groupsState]);
+
+  useEffect(() => {
+    const conversation = activeMode === "channel" ? activeChannel : activeMode === "group" ? activeGroup : null;
+    if (editingConversation && (editingConversation.kind !== activeMode || editingConversation.id !== conversation?.id)) {
+      setEditingConversation(null);
+      if (rightPanelTab === "edit") setRightPanelTab("conversation");
+    }
+  }, [activeMode, activeChannel, activeGroup, editingConversation, rightPanelTab]);
 
   const markConversationRead = useCallback(async (mode: ChatMode, conversationId: string) => {
     try {
@@ -729,6 +809,29 @@ export default function MessagesPage() {
     void markConversationRead(mode, conversationId);
   }, [markConversationRead]);
 
+  // The last conversation opened in a workspace is opened again when coming back to Messages.
+  const lastConversationKey = `messages_last_conversation_${workspaceScopeId}`;
+  const restoredConversationFor = useRef<string | null>(null);
+  // Before paint: the first channel is not shown for a moment instead.
+  useLayoutEffect(() => {
+    if (loadingWorkspaceState || restoredConversationFor.current === lastConversationKey) return;
+    if (!channelsState.length && !directMessagesState.length && !groupsState.length) return;
+    restoredConversationFor.current = lastConversationKey;
+    try {
+      const saved = JSON.parse(localStorage.getItem(lastConversationKey) ?? "null") as { mode?: ChatMode; id?: string } | null;
+      if (!saved?.mode || !saved.id) return;
+      const exists = saved.mode === "channel" ? channelsState.some((item) => item.id === saved.id)
+        : saved.mode === "direct" ? directMessagesState.some((item) => item.id === saved.id)
+          : groupsState.some((item) => item.id === saved.id);
+      if (exists) openConversation(saved.mode, saved.id);
+    } catch { /* unreadable: keep the default conversation */ }
+  }, [loadingWorkspaceState, lastConversationKey, channelsState, directMessagesState, groupsState, openConversation]);
+  useEffect(() => {
+    if (restoredConversationFor.current !== lastConversationKey) return;
+    const id = activeMode === "channel" ? activeChannel?.id : activeMode === "direct" ? activeDirect?.id : activeGroup?.id;
+    if (id) localStorage.setItem(lastConversationKey, JSON.stringify({ mode: activeMode, id }));
+  }, [lastConversationKey, activeMode, activeChannel?.id, activeDirect?.id, activeGroup?.id]);
+
   useEffect(() => {
     if (!pendingConversationJump) return;
     openConversation(pendingConversationJump.type, pendingConversationJump.id);
@@ -756,8 +859,9 @@ export default function MessagesPage() {
     previousActiveMessagesCountRef.current = activeMessages.length;
 
     if (isMessageListAtBottomRef.current) {
+      // Instant: halfway through an eased scroll, the next message would find the list away from the bottom and stop following.
       requestAnimationFrame(() => {
-        scrollMessagesToBottom("smooth");
+        scrollMessagesToBottom("auto");
       });
       setPendingNewMessagesCount(0);
       return;
@@ -785,6 +889,7 @@ export default function MessagesPage() {
         name: resolveDisplayName(created.other_username),
         status: member.status,
         unread: created.unread,
+        createdAt: created.created_at,
       };
 
       setDirectMessagesState((prev) => [directMessage, ...prev.filter((item) => item.id !== directMessage.id)]);
@@ -812,77 +917,111 @@ export default function MessagesPage() {
     void openOrCreateDirectConversation(member);
   }, [selectedProfile, membersState, openOrCreateDirectConversation]);
 
-  const saveEditedChannel = async () => {
-    if (!editingChannelId) return;
-    const nextName = editingChannelName.trim().replace(/^#/, "");
-    if (!nextName) return;
-
+  const runFormAction = async (action: () => Promise<void>, fallback: string) => {
+    if (formBusyRef.current) return;
+    formBusyRef.current = true;
+    setFormBusy(true);
+    setFormError(null);
     try {
-      const updated = await updateWorkspaceChannel(workspaceScopeId, editingChannelId, {
-        name: nextName,
-        description: editingChannelDescription.trim(),
-      });
-
-      setChannelsState((prev) =>
-        prev.map((channel) =>
-          channel.id === editingChannelId
-            ? {
-                ...channel,
-                name: updated.name,
-                description: updated.description,
-                unread: updated.unread,
-              }
-            : channel,
-        ),
-      );
-
-      setRightPanelTab("conversation");
-      setEditingChannelId(null);
+      await action();
     } catch (error) {
-      setWorkspaceStateError(error instanceof Error ? error.message : "Unable to update channel.");
+      setFormError(error instanceof Error ? error.message : fallback);
+    } finally {
+      formBusyRef.current = false;
+      setFormBusy(false);
     }
   };
 
-  const cancelChannelEdit = () => {
-    setRightPanelTab("conversation");
-    setEditingChannelId(null);
+  const saveEditedConversation = async () => {
+    if (!editingConversation) return;
+    const { kind, id } = editingConversation;
+    const name = editName.trim();
+    if (!name) return;
+    await runFormAction(async () => {
+      if (kind === "channel") {
+        const updated = await updateWorkspaceChannel(workspaceScopeId, id, {
+          name, description: editDescription.trim(), color: editColor,
+          ...(editMemberIds.length ? { member_user_ids: editMemberIds } : {}),
+        });
+        setChannelsState((prev) => prev.map((channel) => channel.id === id
+          ? { ...channel, name: updated.name, description: updated.description, color: updated.color, memberIds: updated.member_user_ids }
+          : channel));
+      } else {
+        const updated = await updateWorkspaceGroupConversation(workspaceScopeId, id, {
+          name, description: editDescription.trim(), color: editColor,
+          ...(editMemberIds.length ? { member_user_ids: editMemberIds } : {}),
+        });
+        setGroupsState((prev) => prev.map((group) => group.id === id
+          ? { ...group, name: updated.name, description: updated.description, color: updated.color,
+            memberIds: updated.member_user_ids, members: updated.member_user_ids.length }
+          : group));
+      }
+      if (activeConversationKeyRef.current === `${kind}:${id}`) {
+        setEditMemberIds([]);
+        setEditingConversation(null);
+        setRightPanelTab("conversation");
+      }
+      showToast({ title: "Conversation updated.", type: "success" });
+    }, "Unable to update conversation.");
   };
 
-  const closeForms = () => {
+  const closeForms = useCallback(() => {
+    if (formBusyRef.current) return;
     setShowNewChannelForm(false);
     setShowNewConversationForm(false);
     setShowNewGroupForm(false);
+    setFormError(null);
+  }, []);
+
+  const handleCreateFormKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+      || event.nativeEvent.isComposing || event.target instanceof HTMLButtonElement) return;
+    if (event.target instanceof HTMLSelectElement
+      || (event.target instanceof HTMLInputElement && ["checkbox", "color"].includes(event.target.type))) return;
+    if (event.target instanceof HTMLInputElement && event.target.type === "search") {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    if (!event.repeat && !formBusyRef.current) event.currentTarget.requestSubmit();
   };
 
   const createChannel = async () => {
-    const name = newChannelName.trim().replace(/^#/, "");
+    const name = newChannelName.trim();
     if (!name) return;
-    try {
+    await runFormAction(async () => {
       const created = await createWorkspaceChannel(workspaceScopeId, {
         name,
         description: newChannelDescription.trim() || "New channel",
+        visibility: newChannelVisibility,
+        member_user_ids: newChannelVisibility === "private" ? newChannelMemberIds : [],
+        color: newChannelColor,
       });
       const channel: Channel = {
         id: created.channel_id,
         name: created.name,
         description: created.description,
+        color: created.color,
+        visibility: created.visibility,
+        memberIds: created.member_user_ids,
         unread: created.unread,
+        createdAt: created.created_at,
       };
       setChannelsState((prev) => [channel, ...prev.filter((item) => item.id !== channel.id)]);
       setChannelMessagesState((prev) => ({ ...prev, [channel.id]: prev[channel.id] ?? [] }));
       openConversation("channel", channel.id);
       setNewChannelName("");
       setNewChannelDescription("");
+      setNewChannelVisibility("public");
+      setNewChannelMemberIds([]);
+      setNewChannelColor("#38bdf8");
       setShowNewChannelForm(false);
-      setShowQuickCreate(false);
-    } catch (error) {
-      setWorkspaceStateError(error instanceof Error ? error.message : "Unable to create channel.");
-    }
+    }, "Unable to create channel.");
   };
 
   const sendMessage = async () => {
     const content = composerText.trim();
-    if (!content) return;
+    if ((!content && !composerFiles.length) || sendingMessage) return;
 
     const targetConversationId = activeMode === "channel"
       ? activeChannel?.id
@@ -891,12 +1030,15 @@ export default function MessagesPage() {
         : activeGroup?.id;
 
     if (!targetConversationId) {
-      setComposerText("");
+      showToast({ title: "Select a conversation before sending.", type: "error" });
       return;
     }
 
+    const conversationKey = activeConversationKey;
+    setSendingMessage(true);
     try {
-      const created = await createWorkspaceConversationMessage(workspaceScopeId, activeMode, targetConversationId, { content });
+      const attachments = await Promise.all(composerFiles.map(readAttachment));
+      const created = await createWorkspaceConversationMessage(workspaceScopeId, activeMode, targetConversationId, { content, attachments });
       const mineMessage: ChatMessage = {
         id: created.message_id,
         author: resolveDisplayName(created.author_username),
@@ -904,7 +1046,9 @@ export default function MessagesPage() {
         authorUserId: created.author_user_id,
         role: activeMode === "channel" ? "Member" : activeMode === "direct" ? "Direct" : "Group",
         time: new Date(created.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        createdAt: created.created_at,
         content: created.content,
+        attachments: created.attachments,
         ownership: "mine",
       };
 
@@ -929,16 +1073,21 @@ export default function MessagesPage() {
         }));
       }
 
-      setComposerText("");
+      if (activeConversationKeyRef.current === conversationKey) {
+        setComposerText("");
+        setComposerFiles([]);
+      }
     } catch (error) {
       setWorkspaceStateError(error instanceof Error ? error.message : "Unable to send message.");
+    } finally {
+      setSendingMessage(false);
     }
   };
 
   const createConversation = async () => {
     if (!newConversationUserId) return;
 
-    try {
+    await runFormAction(async () => {
       const created = await createWorkspaceDirectConversation(workspaceScopeId, {
         participant_user_id: newConversationUserId,
       });
@@ -950,6 +1099,7 @@ export default function MessagesPage() {
         name: resolveDisplayName(created.other_username),
         status: participant?.status ?? "offline",
         unread: created.unread,
+        createdAt: created.created_at,
       };
 
       setDirectMessagesState((prev) => [directMessage, ...prev.filter((item) => item.id !== directMessage.id)]);
@@ -959,31 +1109,32 @@ export default function MessagesPage() {
       }));
       openConversation("direct", directMessage.id);
       setNewConversationUserId("");
+      setNewConversationQuery("");
       setShowNewConversationForm(false);
-      setShowQuickCreate(false);
-    } catch (error) {
-      setWorkspaceStateError(error instanceof Error ? error.message : "Unable to create conversation.");
-    }
+    }, "Unable to create conversation.");
   };
 
   const createGroup = async () => {
     const name = newGroupName.trim();
     if (!name) return;
 
-    try {
+    await runFormAction(async () => {
       const created = await createWorkspaceGroupConversation(workspaceScopeId, {
         name,
         description: newGroupDescription.trim(),
         member_user_ids: selectedGroupMemberIds,
+        color: newGroupColor,
       });
 
       const group: GroupConversation = {
         id: created.group_id,
         name: created.name,
         description: created.description,
+        color: created.color,
         members: created.member_user_ids.length,
         memberIds: created.member_user_ids,
         unread: created.unread,
+        createdAt: created.created_at,
       };
 
       setGroupsState((prev) => [group, ...prev.filter((item) => item.id !== group.id)]);
@@ -994,25 +1145,17 @@ export default function MessagesPage() {
       openConversation("group", group.id);
       setNewGroupName("");
       setNewGroupDescription("");
+      setNewGroupColor("#38bdf8");
       setSelectedGroupMemberIds([]);
       setShowNewGroupForm(false);
-      setShowQuickCreate(false);
-    } catch (error) {
-      setWorkspaceStateError(error instanceof Error ? error.message : "Unable to create group.");
-    }
+    }, "Unable to create group.");
   };
 
-  const handleContextAction = async (action: "markRead" | "rename" | "delete" | "edit") => {
-    if (!contextMenu) return;
-    const { target } = contextMenu;
-
+  const handleContextAction = async (action: "markRead" | "delete", target: ContextTarget) => {
     try {
       if (target.kind === "channel") {
         if (action === "markRead") {
           await markConversationRead("channel", target.id);
-        }
-        if (action === "edit") {
-          openChannelEdit(target.id);
         }
         if (action === "delete") {
           await deleteWorkspaceChannel(workspaceScopeId, target.id);
@@ -1037,12 +1180,6 @@ export default function MessagesPage() {
         if (action === "markRead") {
           await markConversationRead("direct", target.id);
         }
-        if (action === "rename") {
-          const direct = directMessagesState.find((item) => item.id === target.id);
-          if (direct) {
-            openProfileByName(direct.name, "Direct contact");
-          }
-        }
         if (action === "delete") {
           await deleteWorkspaceDirectConversation(workspaceScopeId, target.id);
           setDirectMessagesState((prev) => prev.filter((item) => item.id !== target.id));
@@ -1066,30 +1203,6 @@ export default function MessagesPage() {
         if (action === "markRead") {
           await markConversationRead("group", target.id);
         }
-        if (action === "rename") {
-          const group = groupsState.find((item) => item.id === target.id);
-          if (group) {
-            const nextName = window.prompt("Rename group", group.name)?.trim();
-            if (nextName) {
-              const updated = await updateWorkspaceGroupConversation(workspaceScopeId, target.id, {
-                name: nextName,
-                description: group.description ?? "",
-              });
-              setGroupsState((prev) => prev.map((item) => (
-                item.id === target.id
-                  ? {
-                      ...item,
-                      name: updated.name,
-                      description: updated.description,
-                      members: updated.member_user_ids.length,
-                      memberIds: updated.member_user_ids,
-                      unread: updated.unread,
-                    }
-                  : item
-              )));
-            }
-          }
-        }
         if (action === "delete") {
           await deleteWorkspaceGroupConversation(workspaceScopeId, target.id);
           setGroupsState((prev) => prev.filter((item) => item.id !== target.id));
@@ -1110,641 +1223,415 @@ export default function MessagesPage() {
       }
     } catch (error) {
       setWorkspaceStateError(error instanceof Error ? error.message : "Unable to complete conversation action.");
-    } finally {
-      setContextMenu(null);
     }
   };
 
-  const openCreateForm = (kind: "channel" | "conversation" | "group") => {
+  const openCreateForm = useCallback((kind: "channel" | "conversation" | "group") => {
+    if (formBusyRef.current) return;
     closeForms();
-    setShowQuickCreate(false);
+    setNewConversationQuery("");
+    setNewConversationUserId("");
     if (kind === "channel") setShowNewChannelForm(true);
     if (kind === "conversation") setShowNewConversationForm(true);
     if (kind === "group") setShowNewGroupForm(true);
+  }, [closeForms]);
+
+  const editActiveConversation = useCallback(() => {
+    if (activeMode === "channel" && activeChannel) openConversationEdit("channel", activeChannel.id);
+    if (activeMode === "group" && activeGroup) openConversationEdit("group", activeGroup.id);
+  }, [activeMode, activeChannel, activeGroup, openConversationEdit]);
+  const canEditConversation = activeMode === "channel" ? !!activeChannel : activeMode === "group" && !!activeGroup;
+  // Channel browser: every channel, direct chat and group, in the file picker of the top bar.
+  const contextActionRef = useRef(handleContextAction);
+  contextActionRef.current = handleContextAction;
+  const picker = useMemo((): FilePickerProps => {
+    const markRead = (target: ContextTarget, unread?: number) => ({ label: "Mark as read", icon: <HiOutlineCheck />, disabled: !unread,
+      onSelect: () => { void contextActionRef.current("markRead", target); } });
+    const items: FilePickerItem[] = [
+      ...channelsState.map((channel): FilePickerItem => ({
+        id: `channel:${channel.id}`, name: channel.name, section: "channels", color: channel.color ?? undefined,
+        icon: channel.visibility === "private" ? <HiOutlineLockClosed /> : <HiHashtag />,
+        detail: channel.description || (channel.visibility === "private" ? "Private channel" : "Public channel"), meta: unreadMeta(channel.unread),
+        actions: [markRead({ kind: "channel", id: channel.id }, channel.unread),
+          { label: "Edit channel", icon: <HiOutlinePencilSquare />, onSelect: () => openConversationEdit("channel", channel.id) }],
+      })),
+      ...membersState.map((member): FilePickerItem => {
+        const conversation = directConversationByUserId.get(member.id);
+        return {
+          id: `member:${member.id}`, name: `${member.name}${member.role === "You" ? " (You)" : ""}`, section: "direct",
+          icon: <HiOutlineUser />, color: statusColor[member.status], keywords: member.username,
+          detail: `${member.role} · ${member.status}`, meta: unreadMeta(conversation?.unread),
+          actions: [
+            ...(conversation ? [markRead({ kind: "direct", id: conversation.id }, conversation.unread)] : []),
+            { label: "View profile", icon: <HiOutlineUser />, onSelect: () => openProfile({ id: member.id, name: member.name, role: member.role, status: member.status, lastSeen: member.lastSeen }) },
+          ],
+        };
+      }),
+      ...groupsState.map((group): FilePickerItem => ({
+        id: `group:${group.id}`, name: group.name, section: "groups", icon: <FaUserGroup />, color: group.color ?? undefined,
+        detail: group.description || `${group.members} members`, meta: unreadMeta(group.unread),
+        actions: [markRead({ kind: "group", id: group.id }, group.unread),
+          { label: "Edit group", icon: <HiOutlinePencilSquare />, onSelect: () => openConversationEdit("group", group.id) }],
+      })),
+    ];
+    const selected = activeMode === "channel" && activeChannel ? `channel:${activeChannel.id}`
+      : activeMode === "direct" && activeDirect ? `member:${activeDirect.userId}`
+        : activeMode === "group" && activeGroup ? `group:${activeGroup.id}` : null;
+    return {
+      label: "Conversations", items, selected: selected ? [selected] : [], recentKey: `messages_recent_${workspaceScopeId}`,
+      loading: loadingWorkspaceState, error: workspaceStateError ?? undefined, emptyText: "No channel yet.",
+      sections: [
+        { id: "channels", label: "Channels", icon: <HiHashtag /> },
+        { id: "direct", label: "Direct chats", icon: <HiOutlineUser /> },
+        { id: "groups", label: "Groups", icon: <FaUserGroup /> },
+      ],
+      onSelect: (id) => {
+        const [kind, ...rest] = id.split(":");
+        const target = rest.join(":");
+        if (kind === "channel") openConversation("channel", target);
+        else if (kind === "group") openConversation("group", target);
+        else { const member = membersState.find((item) => item.id === target); if (member) void openOrCreateDirectConversation(member); }
+      },
+      actions: [
+        { label: "New channel", icon: <HiHashtag />, onSelect: () => openCreateForm("channel") },
+        { label: "New conversation", icon: <HiOutlinePencilSquare />, onSelect: () => openCreateForm("conversation") },
+        { label: "New group", icon: <FaUserGroup />, onSelect: () => openCreateForm("group") },
+      ],
+    };
+  }, [channelsState, membersState, groupsState, directConversationByUserId, activeMode, activeChannel, activeDirect, activeGroup, workspaceScopeId,
+    loadingWorkspaceState, workspaceStateError, openConversation, openConversationEdit, openOrCreateDirectConversation, openCreateForm]);
+  useAppHeader(useMemo(() => ({
+    picker,
+    menus: [
+      { label: "File", items: [
+        { name: "New channel", action: () => openCreateForm("channel") },
+        { name: "New conversation", action: () => openCreateForm("conversation") },
+        { name: "New group", action: () => openCreateForm("group") },
+      ] },
+      { label: "Edit", items: [
+        { name: activeMode === "group" ? "Edit group" : "Edit channel", disabled: !canEditConversation, action: editActiveConversation },
+        { name: "Conversation details", action: () => { setShowRightPanel(true); setRightPanelTab("conversation"); } },
+      ] },
+      { label: "View", items: [
+        { name: showQuickAccess ? "Hide quick access" : "Show quick access", action: toggleQuickAccess },
+      ] },
+    ],
+  }), [picker, activeMode, canEditConversation, editActiveConversation, openCreateForm, showQuickAccess, toggleQuickAccess]));
+
+  const activeConversation = activeMode === "channel" ? activeChannel : activeMode === "direct" ? activeDirect : activeGroup;
+  const activeTarget: ContextTarget | null = activeConversation ? { kind: activeMode, id: activeConversation.id } : null;
+  const activeIcon = activeMode === "channel"
+    ? activeChannel?.visibility === "private"
+      ? <HiOutlineLockClosed aria-label="Private channel" className="h-4 w-4 shrink-0 text-gray-400" style={{ color: activeChannel.color ?? undefined }} />
+      : <HiHashtag aria-hidden="true" className="h-4 w-4 shrink-0 text-gray-400" style={{ color: activeChannel?.color ?? undefined }} />
+    : activeMode === "direct"
+      ? <span title={activeDirect?.status} className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: statusColor[activeDirect?.status ?? "offline"] }} />
+      : <FaUserGroup aria-hidden="true" className="h-4 w-4 shrink-0 text-gray-400" style={{ color: activeGroup?.color ?? undefined }} />;
+  const activeDescription = activeMode === "channel" ? activeChannel?.description
+    : activeMode === "group" ? activeGroup?.description || `${activeGroup?.members ?? 0} members`
+      : activeDirect?.status === "online" ? "Active now" : "Offline";
+  const isPinned = marks.pinned.includes(activeConversationKey);
+  const isMuted = marks.muted.includes(activeConversationKey);
+  const conversationMenu: ContextMenuItems = [
+    activeTarget && { label: "Conversation details", icon: <HiOutlineInformationCircle />, onSelect: () => { setShowRightPanel(true); setRightPanelTab("conversation"); } },
+    activeTarget && { label: "Mark as read", icon: <HiOutlineCheck />, disabled: !activeUnread, onSelect: () => { void handleContextAction("markRead", activeTarget); } },
+    canEditConversation && { label: `Edit ${activeMode}`, icon: <HiOutlinePencilSquare />, onSelect: editActiveConversation },
+    activeMode === "direct" && activeDirect && { label: "View profile", icon: <HiOutlineUser />, onSelect: () => openProfileByName(activeDirect.username ?? activeDirect.name, "Direct contact") },
+    activeTarget && { label: isPinned ? "Unpin" : "Pin", icon: isPinned ? <HiOutlineBookmarkSlash /> : <HiOutlineBookmark />, disabled: marksDisabled, onSelect: () => { void toggleMark("pinned", activeConversationKey); } },
+    activeTarget && { label: isMuted ? "Unmute" : "Mute", icon: isMuted ? <HiOutlineBell /> : <HiOutlineBellSlash />, disabled: marksDisabled, onSelect: () => { void toggleMark("muted", activeConversationKey); } },
+    { type: "separator" },
+    activeTarget && { label: "Remove", icon: <HiOutlineTrash />, tone: "danger", onSelect: () => setPendingDelete(activeTarget) },
+  ];
+  const composerPlaceholder = activeConversation ? `Message ${activeMode === "channel" ? "#" : ""}${activeTitle}` : "Select a conversation";
+  const createdAt = activeConversation?.createdAt ? new Date(activeConversation.createdAt) : null;
+
+  const addComposerFiles = (selected: File[]) => {
+    const files = [...composerFiles, ...selected];
+    if (files.length > MAX_ATTACHMENTS || files.reduce((total, file) => total + file.size, 0) > MAX_ATTACHMENT_BYTES) {
+      showToast({ title: "Maximum 5 attachments, 5 MiB total.", type: "error" });
+      return;
+    }
+    setComposerFiles(files);
   };
 
-  return (
-    <div className="relative h-full w-full overflow-hidden text-white">
-      {/* background glows */}
-      <div className="pointer-events-none absolute inset-0">
-        <div className="absolute -left-20 -top-28 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl" />
-        <div className="absolute right-0 top-12 h-72 w-72 rounded-full bg-amber-500/10 blur-3xl" />
-        <div className="absolute bottom-0 left-1/3 h-80 w-80 rounded-full bg-lime-500/10 blur-3xl" />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(255,255,255,0.06),_transparent_45%)]" />
+  const needle = search.trim().toLowerCase();
+  const findMessage = (mode: ChatMode, id: string) => {
+    const messages = (mode === "channel" ? channelMessagesState : mode === "direct" ? directConversationMessagesState : groupConversationMessagesState)[id];
+    return [...(messages ?? [])].reverse().find((message) => message.content.toLowerCase().includes(needle))?.content;
+  };
+  const unreadCount = [...channelsState, ...directMessagesState, ...groupsState].filter((item) => item.unread).length;
+
+  const exportThread = () => {
+    const text = activeMessages.map((message) => [
+      `[${message.createdAt ? new Date(message.createdAt).toLocaleString() : message.time}] ${message.author}: ${message.content}`,
+      ...(message.attachments ?? []).map((attachment) => `  (attachment: ${attachment.name})`),
+    ].join("\n")).join("\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${activeTitle.replace(/[^\p{L}\p{N}._-]+/gu, "-")}.txt`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "n" || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches("input, textarea, select"))) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      event.preventDefault();
+      openCreateForm("conversation");
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [openCreateForm]);
+
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    await handleContextAction("delete", pendingDelete);
+    setDeleting(false);
+    setPendingDelete(null);
+  };
+
+  const memberNeedle = newConversationQuery.trim().toLowerCase();
+  const matchingMembers = membersState.filter((member) => `${member.name} ${member.username}`.toLowerCase().includes(memberNeedle));
+
+  const intro = activeConversation && (
+    <div className="flex items-center gap-3 px-2">
+      {activeMode === "direct" && activeDirect
+        ? <UserAvatar name={activeDirect.name} />
+        : <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/5">{activeIcon}</span>}
+      <div className="min-w-0">
+        <p className="break-words text-sm text-gray-200">
+          {activeMode === "direct"
+            ? <>Conversation with <strong className="font-semibold text-white">{activeTitle}</strong> started</>
+            : <>{activeMode === "channel" ? "Channel" : "Group"} <strong className="font-semibold text-white">{activeTitle}</strong> created</>}
+        </p>
+        {createdAt && !Number.isNaN(createdAt.getTime()) && (
+          <p className="text-xs text-gray-500">{createdAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}</p>
+        )}
       </div>
+    </div>
+  );
 
-      <div className="relative z-10 flex h-full flex-col">
-        {/* Top bar */}
-        <header className="border-b border-white/10 bg-black/30 px-6 py-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs uppercase tracking-wide text-slate-400">Messages</p>
-              <h1 className="text-2xl font-semibold">
-                {activeWorkspace?.name ?? "No workspace"}
-              </h1>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs text-slate-300">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1">
-                <HiOutlineHashtag className="h-3.5 w-3.5" />
-                {channelsState.length} channels
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1">
-                <FaUserGroup className="h-3.5 w-3.5" />
-                {directMessagesState.length} direct
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1">
-                <HiOutlineChatBubbleLeftRight className="h-3.5 w-3.5" />
-                {groupsState.length} groups
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1">
-                <HiOutlineLockClosed className="h-3.5 w-3.5" />
-                End-to-end encrypted
-              </span>
-            </div>
-          </div>
-          {loadingWorkspaceState ? (
-            <p className="mt-2 text-xs text-slate-400">Loading workspace messaging state...</p>
-          ) : null}
-          {workspaceStateError ? (
-            <div className="mt-2 flex items-center gap-2 rounded-lg border border-rose-400/30 bg-rose-400/10 px-2 py-1 text-xs text-rose-200">
-              <span>{workspaceStateError}</span>
-              <button
-                onClick={() => {
-                  void loadWorkspaceState();
-                }}
-                className="rounded border border-rose-300/30 bg-rose-400/15 px-2 py-0.5 transition hover:bg-rose-400/25"
-              >
-                Retry
-              </button>
-            </div>
-          ) : null}
-        </header>
+  return (
+    <UserAvatarShapeContext.Provider value="round"><div className="h-full w-full overflow-hidden bg-black text-white">
+      <div className="flex h-full flex-col">
+        <AppToolbar title="Messages" className="pt-1.5">
+          <Button variant="secondary" onClick={toggleQuickAccess} aria-pressed={showQuickAccess}
+            aria-label={showQuickAccess ? "Hide quick access" : "Show quick access"} title={showQuickAccess ? "Hide quick access" : "Show quick access"}>
+            {showQuickAccess ? <LuPanelLeftClose className="h-4 w-4" /> : <LuPanelLeftOpen className="h-4 w-4" />}
+          </Button>
+          <SearchBar label="Search conversations" className="min-w-[160px] flex-1" placeholder="Search conversations and messages..."
+            value={search} onChange={(event) => { setSearch(event.target.value); if (event.target.value) setShowQuickAccess(true); }} />
+          <SegmentedControl label="Filter conversations" hideLabel value={listFilter} onChange={(value) => { setListFilter(value); if (value === "unread") setShowQuickAccess(true); }}
+            options={[{ value: "all", label: "All" }, { value: "unread", label: unreadCount ? `Unread · ${unreadCount}` : "Unread" }]} />
+          <Button onClick={() => openCreateForm("conversation")} aria-keyshortcuts="N" title="New conversation (N)">
+            <HiOutlinePlus aria-hidden="true" /> New conversation <ShortcutKey>N</ShortcutKey>
+          </Button>
+        </AppToolbar>
 
-        <div className="flex min-h-0 flex-1 gap-0">
-          {/* ── Left panel ── */}
-          <aside className="w-full min-w-[220px] max-w-[300px] border-r border-white/10 px-3 py-3">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">Channels</h2>
-              <div className="relative">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setContextMenu(null);
-                    setShowQuickCreate((v) => !v);
-                  }}
-                  className="rounded-lg border border-white/15 bg-white/10 p-1 text-slate-100 transition hover:bg-white/20"
-                >
-                  <HiOutlinePlusSmall className="h-4 w-4" />
-                </button>
-                {showQuickCreate ? (
-                  <div className="absolute right-0 z-30 mt-1 w-44 rounded-lg border border-white/15 bg-zinc-950/95 p-1.5 shadow-xl">
-                    <button
-                      onClick={() => openCreateForm("channel")}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-slate-100 hover:bg-white/10"
-                    >
-                      <HiOutlineHashtag className="h-3.5 w-3.5" /> New channel
-                    </button>
-                    <button
-                      onClick={() => openCreateForm("conversation")}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-slate-100 hover:bg-white/10"
-                    >
-                      <HiOutlinePencilSquare className="h-3.5 w-3.5" /> New conversation
-                    </button>
-                    <button
-                      onClick={() => openCreateForm("group")}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-slate-100 hover:bg-white/10"
-                    >
-                      <FaUserGroup className="h-3.5 w-3.5" /> New group
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
+        {workspaceStateError && <div className="p-2"><Alert tone="danger" title={workspaceStateError}
+          action={<Button size="sm" variant="secondary" onClick={() => { void loadWorkspaceState(); }}>Retry</Button>} /></div>}
 
-            <div className="mb-3 flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-slate-200 focus-within:ring-1 focus-within:ring-white/50">
-              <FaMagnifyingGlass className="shrink-0 text-slate-400" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search messages"
-                className="w-full bg-transparent text-sm text-slate-200 outline-none placeholder:text-slate-500"
-              />
-            </div>
+        <div className="relative flex min-h-0 flex-1">
 
-            <div className="h-[calc(100%-86px)] overflow-y-auto pr-1">
-              <div className="space-y-1.5">
-                {visibleChannels.map((channel) => {
-                  const isActive = channel.id === activeChannelId;
-                  return (
-                    <button
-                      key={channel.id}
-                      onClick={() => openConversation("channel", channel.id)}
-                      onContextMenu={(e) => openContextMenu(e, { kind: "channel", id: channel.id })}
-                      className={`w-full rounded-lg border px-2 py-1.5 text-left transition ${
-                        isActive && activeMode === "channel"
-                          ? "border-white/30 bg-white/10"
-                          : "border-white/10 bg-white/5 hover:border-white/15 hover:bg-white/10"
-                      }`}
-                    >
-                      <div className="mb-0.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-0.5 text-slate-100">
-                          <HiOutlineHashtag className="h-3 w-3 text-slate-400" />
-                          <span className="text-sm font-medium">{channel.name}</span>
-                        </div>
-                        {channel.unread ? (
-                          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/10 text-[10px] font-semibold text-white">
-                            {channel.unread}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="line-clamp-1 text-xs text-slate-400">{channel.description}</p>
-                    </button>
-                  );
-                })}
-                {!visibleChannels.length ? (
-                  <div className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300">
-                    No channels found.
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="mt-4">
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-xs uppercase tracking-wider text-slate-400">Direct Chats</h3>
-                  <span className="text-[11px] text-slate-500">{selectableMembers.length}</span>
-                </div>
-                <div className="space-y-2">
-                  {visibleDirectMembers.map((member) => {
-                    const conversation = directConversationByUserId.get(member.id);
-                    const tone = conversation
-                      ? dmTones[conversation.id]
-                      : avatarTones[Math.abs(member.id.charCodeAt(0)) % avatarTones.length];
-
-                    return (
-                    <button
-                      key={member.id}
-                      onClick={() => {
-                        void openOrCreateDirectConversation(member);
-                      }}
-                      onContextMenu={(e) => {
-                        if (conversation) {
-                          openContextMenu(e, { kind: "direct", id: conversation.id });
-                        }
-                      }}
-                      className="flex w-full items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-left transition hover:border-white/15 hover:bg-white/10"
-                    >
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openProfile({
-                              id: member.id,
-                              name: member.name,
-                              role: member.role,
-                              status: member.status,
-                              lastSeen: member.lastSeen,
-                            });
-                          }}
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs ${tone}`}
-                          title={`View ${member.name}`}
-                        >
-                          {member.name.charAt(0).toUpperCase()}
-                        </button>
-                        <div className="min-w-0">
-                          <span className="block truncate text-sm text-slate-100">{member.name}</span>
-                          <span className="block text-[11px] text-slate-500">
-                            {conversation ? "Open conversation" : "Start conversation"}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {conversation?.unread ? (
-                          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/10 text-[10px] font-semibold text-white">
-                            {conversation.unread}
-                          </span>
-                        ) : null}
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            member.status === "online"
-                              ? "bg-emerald-400"
-                              : member.status === "away"
-                                ? "bg-amber-400"
-                                : "bg-slate-500"
-                          }`}
-                        />
-                      </div>
-                    </button>
-                    );
-                  })}
-                  {!visibleDirectMembers.length ? (
-                    <div className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300">
-                      No direct chats found.
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="mb-2 mt-4 flex items-center justify-between">
-                  <h3 className="text-xs uppercase tracking-wider text-slate-400">Groups</h3>
-                  <span className="text-[11px] text-slate-500">{groupsState.length}</span>
-                </div>
-                <div className="space-y-2">
-                  {visibleGroups.map((group) => (
-                    <button
-                      key={group.id}
-                      onClick={() => openConversation("group", group.id)}
-                      onContextMenu={(e) => openContextMenu(e, { kind: "group", id: group.id })}
-                      className="flex w-full items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-left transition hover:border-white/15 hover:bg-white/10"
-                    >
-                      <div className="flex items-center gap-2">
-                        <div
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs ${groupTones[group.id]}`}
-                        >
-                          {group.name.charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <span className="text-sm text-slate-100">{group.name}</span>
-                          <p className="text-[11px] text-slate-500">{group.description || `${group.members} members`}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {group.unread ? (
-                          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/10 text-[10px] font-semibold text-white">
-                            {group.unread}
-                          </span>
-                        ) : null}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="pb-2" />
-              </div>
-            </div>
-          </aside>
+          {showQuickAccess && <QuickAccess
+            directs={directMessagesState} channels={channelsState} groups={groupsState}
+            activeKey={activeConversationKey} pinned={marks.pinned} muted={marks.muted} loading={workspacePending} statusColor={statusColor}
+            query={search} unreadOnly={listFilter === "unread"} findMessage={findMessage}
+            onOpen={(mode, id) => { openConversation(mode, id); if (!isWideScreen()) setShowQuickAccess(false); }}
+            onMarkRead={(mode, id) => { void markConversationRead(mode, id); }}
+            onEdit={openConversationEdit}
+            onViewProfile={(direct) => openProfileByName(direct.username ?? direct.name, "Direct contact")}
+            onPin={(key) => { void toggleMark("pinned", key); }}
+            onMute={(key) => { void toggleMark("muted", key); }}
+            onCreate={openCreateForm}
+          />}
 
           {/* ── Main message panel ── */}
-          <main className={`flex min-h-0 min-w-0 flex-1 flex-col bg-black/10 ${showRightPanel ? "border-r border-white/10" : ""}`}>
-            <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
-              <div>
-                <div className="flex items-center gap-2 text-slate-100">
-                  {activeMode === "channel" ? (
-                    <HiOutlineHashtag className="h-4 w-4 text-slate-400" />
-                  ) : activeMode === "direct" ? (
-                    <HiOutlinePencilSquare className="h-4 w-4 text-slate-400" />
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <ContextMenuArea items={conversationMenu} label="Conversation" className="flex h-11 shrink-0 items-center gap-2 border-b border-white/10 px-3">
+              {workspacePending ? <Skeleton className="h-5 w-52" /> : activeConversation ? <>
+                {activeIcon}
+                <h2 className="shrink-0 max-w-[60%] truncate text-sm font-semibold" title={activeTitle}>{activeTitle}</h2>
+                <p className="hidden min-w-0 truncate text-xs text-gray-400 sm:block" title={activeDescription}>{activeDescription}</p>
+                {isMuted && <HiOutlineBellSlash aria-label="Muted" className="h-4 w-4 shrink-0 text-gray-500" />}
+                {!!activeUnread && <Badge className="shrink-0 !py-0.5">{activeUnread} unread</Badge>}
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <Button size="sm" variant="secondary" aria-label="Voice call" title="Voice call" onClick={() => showToast({ title: "Voice calls are coming soon.", type: "info" })}>
+                    <HiOutlinePhone className="h-4 w-4" />
+                  </Button>
+                  <Button size="sm" variant="secondary" aria-label="Video call" title="Video call" onClick={() => showToast({ title: "Video calls are coming soon.", type: "info" })}>
+                    <HiOutlineVideoCamera className="h-4 w-4" />
+                  </Button>
+                  <Button size="sm" variant="secondary" aria-pressed={showRightPanel} aria-label={showRightPanel ? "Hide details" : "Show details"} title={showRightPanel ? "Hide details" : "Show details"}
+                    onClick={() => { setShowRightPanel(!showRightPanel); setRightPanelTab("conversation"); }}>
+                    {showRightPanel ? <LuPanelRightClose className="h-4 w-4" /> : <LuPanelRightOpen className="h-4 w-4" />}
+                  </Button>
+                  <ContextMenuButton items={conversationMenu} label="Conversation menu" />
+                </div>
+              </> : <h2 className="text-sm font-semibold">No conversation</h2>}
+            </ContextMenuArea>
+
+              <div className="relative min-h-0 flex-1">
+                <ScrollArea label="Messages" inertia={false} scrollRef={messageScrollRef} onScroll={handleMessageListScroll}
+                  className="absolute inset-0" contentClassName="flex min-h-full w-full flex-col justify-end px-3 pb-3 pt-12">
+                  {workspacePending ? (
+                    <div role="status" aria-label="Loading messages" className="space-y-5 px-2">
+                      {["w-1/2", "w-1/3", "w-3/5", "w-2/5"].map((width, index) => <div key={index} className="flex gap-3">
+                        <Skeleton className="h-8 w-8 shrink-0" />
+                        <div className="min-w-0 flex-1 space-y-2"><Skeleton className="h-3 w-28" /><Skeleton className={`h-4 ${width}`} /></div>
+                      </div>)}
+                    </div>
+                  ) : !activeConversation ? (
+                    <EmptyState icon={<HiOutlineChatBubbleLeftRight />} className="m-auto" title="No conversation yet"
+                      description="Write to a member of the environment, or create a channel."
+                      action={<Button onClick={() => openCreateForm("conversation")}><HiOutlinePlus aria-hidden="true" /> New conversation</Button>} />
                   ) : (
-                    <FaUserGroup className="h-4 w-4 text-slate-400" />
+                    <MessageTimeline messages={activeMessages} intro={intro} workspaceId={workspaceScopeId} mentionNames={mentionNames}
+                      reactionsByMessage={reactionsByMessage} reactionPickerFor={reactionPickerFor}
+                      onTogglePicker={(id) => setReactionPickerFor((prev) => (prev === id ? null : id))}
+                      onReact={addReaction} onAuthorClick={openProfileByName} />
                   )}
-                  <h3 className="text-base font-semibold">{activeTitle}</h3>
-                  {activeUnread ? (
-                    <span className="inline-flex items-center rounded-full border border-white/25 bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/90">
-                      {activeUnread} unread
-                    </span>
-                  ) : null}
-                </div>
-                <p className="text-xs text-slate-400">{activeSubtitle}</p>
-              </div>
-              <div className="flex items-center gap-2 text-slate-300">
-                <button
-                  onClick={() => window.alert("Voice calls are coming soon.")}
-                  className="rounded-lg border border-white/15 bg-white/5 p-2 transition hover:bg-white/10"
-                >
-                  <HiOutlinePhone className="h-4 w-4" />
-                </button>
-                <button
-                  onClick={() => window.alert("Video calls are coming soon.")}
-                  className="rounded-lg border border-white/15 bg-white/5 p-2 transition hover:bg-white/10"
-                >
-                  <HiOutlineVideoCamera className="h-4 w-4" />
-                </button>
-                <button
-                  onClick={() => {
-                    setShowRightPanel((prev) => {
-                      if (prev && rightPanelTab === "conversation") return false;
-                      return true;
-                    });
-                    setRightPanelTab("conversation");
-                  }}
-                  className={`rounded-lg border border-white/15 p-2 transition ${
-                    showRightPanel && rightPanelTab === "conversation" ? "bg-white/15" : "bg-white/5 hover:bg-white/10"
-                  }`}
-                  title={showRightPanel && rightPanelTab === "conversation" ? "Hide details" : "Show details"}
-                >
-                  <HiOutlineInformationCircle className="h-4 w-4" />
-                </button>
-                <button className="rounded-lg border border-white/15 bg-white/5 p-2 transition hover:bg-white/10">
-                  <HiMiniEllipsisVertical className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
+                </ScrollArea>
 
-            <div className="relative min-h-0 flex-1">
-              <div
-                ref={messageScrollRef}
-                onScroll={handleMessageListScroll}
-                className="h-full overflow-y-auto px-4 py-4"
-                style={{
-                  backgroundImage:
-                    "radial-gradient(circle, rgba(255,255,255,0.12) 1px, transparent 1px)",
-                  backgroundSize: "26px 26px",
-                }}
-              >
-                {activeMessages.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-sm text-slate-500">
-                    No messages yet in {activeTitle}.
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {activeMessages.map((message, index) => {
-                      const previousMessage = index > 0 ? activeMessages[index - 1] : null;
-                      const previousAuthorIdentity = previousMessage
-                        ? (previousMessage.authorUserId
-                          || previousMessage.authorUsername?.trim().toLowerCase()
-                          || previousMessage.author.trim().toLowerCase())
-                        : null;
-                      const currentAuthorIdentity = message.authorUserId
-                        || message.authorUsername?.trim().toLowerCase()
-                        || message.author.trim().toLowerCase();
-                      const isGrouped = !!(previousMessage
-                        && previousAuthorIdentity === currentAuthorIdentity
-                        && previousMessage.ownership === message.ownership
-                        && message.ownership === "their");
-
-                      return (
-                        <MessageBubble
-                          key={message.id}
-                          message={message}
-                          tone={messageTones[message.id] ?? avatarTones[0]}
-                          reactions={reactionsByMessage[message.id] ?? {}}
-                          reactionPickerFor={reactionPickerFor}
-                          onTogglePicker={(id) => setReactionPickerFor((prev) => (prev === id ? null : id))}
-                          onReact={addReaction}
-                          onAvatarClick={(author, role) => openProfileByName(author, role)}
-                          isGrouped={isGrouped}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {!isMessageListAtBottom && pendingNewMessagesCount > 0 ? (
-                <button
-                  onClick={() => {
-                    scrollMessagesToBottom("smooth");
-                    setPendingNewMessagesCount(0);
-                  }}
-                  className="absolute bottom-4 right-4 inline-flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-xs font-medium text-white shadow-lg backdrop-blur-md transition hover:bg-black/35"
-                >
-                  <HiOutlineArrowDown className="h-4 w-4" />
-                  {pendingNewMessagesCount} new message{pendingNewMessagesCount > 1 ? "s" : ""}
-                </button>
-              ) : null}
-            </div>
-
-            <div className="border-t border-white/10 px-4 py-3">
-              <div className="rounded-xl border border-white/15 bg-white/5 p-2">
-                <textarea
-                  rows={2}
-                  value={composerText}
-                  onChange={(e) => setComposerText(e.target.value)}
-                  placeholder={`Message ${activeTitle}`}
-                  className="w-full resize-none bg-transparent px-2 py-1 text-sm text-slate-100 outline-none placeholder:text-slate-500"
-                />
-                <div className="mt-2 flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-slate-300">
-                    <button className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs hover:bg-white/10">
-                      Attach
-                    </button>
-                    <button className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs hover:bg-white/10">
-                      Templates
-                    </button>
-                  </div>
+                {!isMessageListAtBottom && pendingNewMessagesCount > 0 ? (
                   <button
+                    type="button"
                     onClick={() => {
-                      void sendMessage();
+                      scrollMessagesToBottom("smooth");
+                      setPendingNewMessagesCount(0);
                     }}
-                    className="rounded-lg border border-black bg-white/90 px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-white"
+                    className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white shadow-lg transition hover:bg-neutral-800"
                   >
-                    <span className="inline-flex items-center gap-1">
-                      Send
-                      <HiOutlinePaperAirplane className="h-3.5 w-3.5" />
-                    </span>
+                    <HiOutlineArrowDown className="h-3.5 w-3.5" />
+                    {pendingNewMessagesCount} new message{pendingNewMessagesCount > 1 ? "s" : ""}
                   </button>
-                </div>
+                ) : null}
               </div>
-            </div>
+
+              <Composer value={composerText} onChange={setComposerText} files={composerFiles} onAddFiles={addComposerFiles}
+                onRemoveFile={(index) => setComposerFiles((files) => files.filter((_, fileIndex) => fileIndex !== index))}
+                onSend={() => { void sendMessage(); }} sending={sendingMessage} disabled={!activeConversation} placeholder={composerPlaceholder}
+                returnToSend={returnToSend} onReturnToSendChange={(value) => { void saveReturnToSend(value); }}
+                returnToSendDisabled={!preferenceKey || preferenceLoading || preferenceSaving}>
+                {preferenceError && <Alert tone="danger" className="mt-2" title={preferenceError}
+                  action={<Button size="sm" variant="secondary" onClick={() => setPreferenceAttempt((value) => value + 1)}>Retry</Button>} />}
+              </Composer>
           </main>
 
-          <RightPanel
-            show={showRightPanel}
-            tab={rightPanelTab}
-            onClose={() => setShowRightPanel(false)}
-            activeMode={activeMode}
-            activeTitle={activeTitle}
-            participantCount={
-              activeMode === "channel"
-                ? Math.max(5, activeMessages.length + 2)
-                : activeMode === "direct"
-                  ? 2
-                  : activeGroup?.memberIds.length ?? activeGroup?.members ?? 0
-            }
-            activeUnread={activeUnread}
-            members={membersState}
-            selectedProfile={selectedProfile}
-            avatarTones={avatarTones}
-            onOpenProfile={openProfile}
-            onStartDirectMessage={startDirectMessageFromProfile}
-            channelName={editingChannelName}
-            channelDescription={editingChannelDescription}
-            onChannelNameChange={setEditingChannelName}
-            onChannelDescriptionChange={setEditingChannelDescription}
-            onSaveChannel={saveEditedChannel}
-            onCancelChannelEdit={cancelChannelEdit}
-          />
+          {showRightPanel && (
+            <RightPanel onClose={() => setShowRightPanel(false)}
+              title={rightPanelTab === "profile" ? "Profile" : rightPanelTab === "edit" ? `Edit ${activeMode}` : "Conversation"}
+              headerRight={rightPanelTab !== "conversation" && <Button size="sm" variant="secondary" className="mr-1"
+                onClick={() => { setEditingConversation(null); setFormError(null); setRightPanelTab("conversation"); }}>Back</Button>}>
+              {rightPanelTab === "conversation" && activeConversation && (
+                <ConversationDetailsPanel key={activeConversationKey} mode={activeMode} title={activeTitle}
+                  description={activeMode === "channel" ? activeChannel?.description : activeMode === "group" ? activeGroup?.description : undefined}
+                  visibility={activeMode === "channel" ? activeChannel?.visibility : undefined}
+                  createdAt={activeConversation.createdAt} unread={activeUnread}
+                  members={activeMembers} attachments={activeAttachments} workspaceId={workspaceScopeId} statusColor={statusColor}
+                  pinned={isPinned} muted={isMuted} marksDisabled={marksDisabled}
+                  onPin={() => { void toggleMark("pinned", activeConversationKey); }} onMute={() => { void toggleMark("muted", activeConversationKey); }}
+                  onEdit={canEditConversation ? editActiveConversation : undefined}
+                  onExport={activeMessages.length ? exportThread : undefined} onOpenProfile={openProfile} />
+              )}
+              {rightPanelTab === "profile" && selectedProfile && (
+                <ProfilePanel profile={selectedProfile} statusColor={statusColor} onStartDirectMessage={startDirectMessageFromProfile}
+                  onAddToGroup={selectableMembers.some((member) => member.id === selectedProfile.id)
+                    ? () => { openCreateForm("group"); setSelectedGroupMemberIds([selectedProfile.id]); } : undefined} />
+              )}
+              {rightPanelTab === "edit" && canEditConversation && editingConversation && editingConversation.kind === activeMode
+              && editingConversation.id === (activeMode === "channel" ? activeChannel?.id : activeGroup?.id) && (
+              <form aria-label={`Edit ${editingConversation.kind}`} onKeyDown={handleCreateFormKeyDown}
+                onSubmit={(event) => { event.preventDefault(); void saveEditedConversation(); }}>
+                <fieldset disabled={formBusy} className="space-y-3 disabled:opacity-60">
+                  <ConversationFields noun={editingConversation.kind === "channel" ? "Channel" : "Group"} name={editName} onNameChange={setEditName}
+                    description={editDescription} onDescriptionChange={setEditDescription} color={editColor} onColorChange={setEditColor}>
+                    {editingConversation.kind === "channel" && activeChannel?.visibility !== "private"
+                      ? <p className="text-xs text-gray-400">Public channels include everyone in the environment.</p>
+                      : <MemberPicker
+                          members={selectableMembers.filter((member) => !(editingConversation.kind === "channel"
+                            ? activeChannel?.memberIds : activeGroup?.memberIds)?.includes(member.id))}
+                          selected={editMemberIds} onChange={setEditMemberIds} />}
+                  </ConversationFields>
+                  {formError && <Alert tone="danger" title={formError} />}
+                  <div className="flex justify-end gap-2">
+                    <Button variant="secondary" onClick={editActiveConversation}>Reset</Button>
+                    <Button type="submit" loading={formBusy} disabled={!editName.trim()}>Save</Button>
+                  </div>
+                </fieldset>
+              </form>
+              )}
+            </RightPanel>
+          )}
         </div>
       </div>
 
-      {/* Context menu */}
-      {contextMenu ? (
-        <div
-          className="fixed z-50 min-w-[180px] rounded-lg border border-white/15 bg-zinc-950/95 p-1.5 shadow-2xl"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            onClick={() => handleContextAction("markRead")}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-slate-100 hover:bg-white/10"
-          >
-            <HiOutlineLockClosed className="h-3.5 w-3.5" /> Mark as read
-          </button>
-          <button
-            onClick={() => handleContextAction(contextMenu.target.kind === "channel" ? "edit" : "rename")}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-slate-100 hover:bg-white/10"
-          >
-            <HiOutlinePencilSquare className="h-3.5 w-3.5" />
-            {contextMenu.target.kind === "channel"
-              ? "Edit channel"
-              : contextMenu.target.kind === "direct"
-                ? "View profile"
-                : "Rename group"}
-          </button>
-          <button
-            onClick={() => handleContextAction("delete")}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-rose-300 hover:bg-rose-500/20"
-          >
-            <HiOutlineTrash className="h-3.5 w-3.5" /> Remove
-          </button>
-        </div>
-      ) : null}
+      <ConfirmDialog open={!!pendingDelete} tone="danger" title={`Remove this ${pendingDelete?.kind === "direct" ? "conversation" : pendingDelete?.kind ?? "conversation"}?`}
+        description="The conversation and its messages are deleted. This cannot be undone."
+        confirmLabel="Remove" loading={deleting} onConfirm={() => { void confirmDelete(); }} onCancel={() => setPendingDelete(null)} />
 
-      {/* New channel form */}
-      {showNewChannelForm ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={closeForms}>
-          <div className="w-full max-w-md rounded-xl border border-white/15 bg-zinc-950 p-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-base font-semibold">New Channel</h3>
-            <p className="mt-1 text-xs text-slate-400">Create a workspace channel for team discussions.</p>
-            <div className="mt-3 space-y-2">
-              <input
-                value={newChannelName}
-                onChange={(e) => setNewChannelName(e.target.value)}
-                placeholder="Channel name"
-                className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm outline-none placeholder:text-slate-500"
-              />
-              <textarea
-                rows={3}
-                value={newChannelDescription}
-                onChange={(e) => setNewChannelDescription(e.target.value)}
-                placeholder="Description"
-                className="w-full resize-none rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm outline-none placeholder:text-slate-500"
-              />
+      {showNewChannelForm && (
+        <Modal open title="New channel" size="sm" busy={formBusy} onClose={closeForms}>
+          <form className="space-y-4" onKeyDown={handleCreateFormKeyDown} onSubmit={(event) => { event.preventDefault(); void createChannel(); }}>
+            <ConversationFields noun="Channel" autoFocus name={newChannelName} onNameChange={setNewChannelName}
+              description={newChannelDescription} onDescriptionChange={setNewChannelDescription} color={newChannelColor} onColorChange={setNewChannelColor}>
+              <Select label="Visibility" showLabel className="w-full" value={newChannelVisibility} onChange={setNewChannelVisibility} options={[
+                { value: "public", label: "Public", description: "All environment members", icon: <HiHashtag /> },
+                { value: "private", label: "Private", description: "Selected members only", icon: <HiOutlineLockClosed /> },
+              ]} />
+              {newChannelVisibility === "private" && <MemberPicker label="Members" members={selectableMembers} selected={newChannelMemberIds} onChange={setNewChannelMemberIds} />}
+            </ConversationFields>
+            {formError && <Alert tone="danger" title={formError} />}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={formBusy} onClick={closeForms} aria-keyshortcuts="Escape">Cancel <ShortcutKey>Esc</ShortcutKey></Button>
+              <Button type="submit" loading={formBusy} disabled={!newChannelName.trim()} aria-keyshortcuts="Enter">Create <ShortcutKey>↵</ShortcutKey></Button>
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button onClick={closeForms} className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs hover:bg-white/10">Cancel</button>
-              <button onClick={createChannel} className="rounded-lg border border-black bg-white/90 px-3 py-1.5 text-xs font-semibold text-black hover:bg-white">Create</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+          </form>
+        </Modal>
+      )}
 
-      {/* New conversation form */}
-      {showNewConversationForm ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={closeForms}>
-          <div className="w-full max-w-md rounded-xl border border-white/15 bg-zinc-950 p-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-base font-semibold">New Conversation</h3>
-            <p className="mt-1 text-xs text-slate-400">Start a direct conversation with a real workspace user.</p>
-            <div className="mt-3 space-y-2">
-              <select
-                value={newConversationUserId}
-                onChange={(e) => setNewConversationUserId(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm outline-none"
-              >
-                <option value="">Select a workspace user</option>
-                {selectableMembers.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.name} ({member.status})
-                  </option>
-                ))}
-              </select>
-              {!selectableMembers.length ? (
-                <div className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
-                  No other workspace users are available yet.
-                </div>
-              ) : null}
-              {currentMember ? (
-                <p className="text-[11px] text-slate-500">Conversation will be created as {currentMember.name}.</p>
-              ) : null}
+      {showNewConversationForm && (
+        <Modal open title="New conversation" size="sm" busy={formBusy} onClose={closeForms}>
+          <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void createConversation(); }}>
+            <SearchBar label="Search workspace users" autoFocus placeholder="Search users..." value={newConversationQuery}
+              onChange={(event) => setNewConversationQuery(event.target.value)} />
+            <ScrollArea label="Workspace users" className="max-h-64" contentClassName="space-y-1">
+              {matchingMembers.map((member) => (
+                <UserRow key={member.id} kind="person" name={member.name} subtitle={`@${member.username} · ${member.role === "You" ? "You" : member.status}`}
+                  selected={newConversationUserId === member.id} onClick={() => setNewConversationUserId(member.id)} />
+              ))}
+              {!matchingMembers.length && <p className="px-2 py-2 text-xs text-gray-400">No matching users.</p>}
+            </ScrollArea>
+            {formError && <Alert tone="danger" title={formError} />}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={formBusy} onClick={closeForms} aria-keyshortcuts="Escape">Cancel <ShortcutKey>Esc</ShortcutKey></Button>
+              <Button type="submit" loading={formBusy} disabled={!newConversationUserId} aria-keyshortcuts="Enter">Create <ShortcutKey>↵</ShortcutKey></Button>
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button onClick={closeForms} className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs hover:bg-white/10">Cancel</button>
-              <button
-                onClick={() => {
-                  void createConversation();
-                }}
-                disabled={!newConversationUserId}
-                className="rounded-lg border border-black bg-white/90 px-3 py-1.5 text-xs font-semibold text-black hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Create
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+          </form>
+        </Modal>
+      )}
 
-      {/* New group form */}
-      {showNewGroupForm ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={closeForms}>
-          <div className="w-full max-w-md rounded-xl border border-white/15 bg-zinc-950 p-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-base font-semibold">New Group</h3>
-            <p className="mt-1 text-xs text-slate-400">Create a shared conversation with workspace members.</p>
-            <div className="mt-3 space-y-3">
-              <input
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                placeholder="Group name"
-                className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm outline-none placeholder:text-slate-500"
-              />
-              <textarea
-                rows={3}
-                value={newGroupDescription}
-                onChange={(e) => setNewGroupDescription(e.target.value)}
-                placeholder="Description"
-                className="w-full resize-none rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm outline-none placeholder:text-slate-500"
-              />
-              <div className="rounded-lg border border-white/10 bg-white/5 p-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">Members</p>
-                  <span className="text-[11px] text-slate-500">{selectedGroupMemberIds.length + 1} including you</span>
-                </div>
-                <div className="max-h-48 space-y-2 overflow-y-auto">
-                  {selectableMembers.map((member) => {
-                    const checked = selectedGroupMemberIds.includes(member.id);
-                    return (
-                      <label key={member.id} className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-sm text-slate-100">
-                        <span className="min-w-0">
-                          <span className="block truncate">{member.name}</span>
-                          <span className="block text-[11px] text-slate-500">{member.role}</span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            setSelectedGroupMemberIds((prev) => (
-                              e.target.checked
-                                ? [...prev, member.id]
-                                : prev.filter((item) => item !== member.id)
-                            ));
-                          }}
-                          className="h-4 w-4 rounded border-white/20 bg-transparent"
-                        />
-                      </label>
-                    );
-                  })}
-                  {!selectableMembers.length ? (
-                    <div className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
-                      No other workspace users are available yet.
-                    </div>
-                  ) : null}
-                </div>
-              </div>
+      {showNewGroupForm && (
+        <Modal open title="New group" size="sm" busy={formBusy} onClose={closeForms}>
+          <form className="space-y-4" onKeyDown={handleCreateFormKeyDown} onSubmit={(event) => { event.preventDefault(); void createGroup(); }}>
+            <ConversationFields noun="Group" autoFocus name={newGroupName} onNameChange={setNewGroupName}
+              description={newGroupDescription} onDescriptionChange={setNewGroupDescription} color={newGroupColor} onColorChange={setNewGroupColor}>
+              <MemberPicker label="Members, besides you" members={selectableMembers} selected={selectedGroupMemberIds} onChange={setSelectedGroupMemberIds} />
+            </ConversationFields>
+            {formError && <Alert tone="danger" title={formError} />}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={formBusy} onClick={closeForms} aria-keyshortcuts="Escape">Cancel <ShortcutKey>Esc</ShortcutKey></Button>
+              <Button type="submit" loading={formBusy} disabled={!newGroupName.trim()} aria-keyshortcuts="Enter">Create <ShortcutKey>↵</ShortcutKey></Button>
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button onClick={closeForms} className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs hover:bg-white/10">Cancel</button>
-              <button
-                onClick={() => {
-                  void createGroup();
-                }}
-                disabled={!newGroupName.trim() || selectedGroupMemberIds.length === 0}
-                className="rounded-lg border border-black bg-white/90 px-3 py-1.5 text-xs font-semibold text-black hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Create
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+          </form>
+        </Modal>
+      )}
 
       <ToastContainer toasts={toasts} onRemove={removeToast} />
-    </div>
+    </div></UserAvatarShapeContext.Provider>
   );
 }

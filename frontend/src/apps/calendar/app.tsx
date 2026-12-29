@@ -1,12 +1,13 @@
-import { CalendarDaysIcon } from '@heroicons/react/24/outline';
+import { CalendarIcon } from '@heroicons/react/24/solid';
 import type { AppManifest } from '../types';
 
 export const app: AppManifest = {
   id: 'calendar',
-  to: '/calendar',
-  icon: <CalendarDaysIcon className="h-4 w-4" />,
-  label: 'Calendar',
-  title: 'CALENDAR',
+  to: '/planning',
+  icon: <CalendarIcon className="h-4 w-4" />,
+  label: 'Planning',
+  title: 'PLANNING',
+  description: 'Calendars, events and generated schedules',
   menus: [],
   showInFooter: false,
   showInSideDock: true,

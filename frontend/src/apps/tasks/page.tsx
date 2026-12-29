@@ -1,1221 +1,492 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { HiCheck, HiOutlineChevronRight, HiOutlinePlay, HiPlay, HiXMark, HiOutlineTrash, HiOutlineUsers, HiOutlineXMark } from "react-icons/hi2";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  createCronJob,
-  deleteCronJob,
-  fetchCronJobs,
-  runCronJob,
-  type CronJob,
-  updateCronJob,
-} from "../../api/cron";
+  ArchiveBoxIcon, ArrowLeftIcon, ArrowRightIcon, CalendarDaysIcon, DocumentDuplicateIcon, Cog6ToothIcon, PencilIcon, PlusIcon, TrashIcon, ShareIcon, ViewColumnsIcon,
+} from "@heroicons/react/24/outline";
+import Cookies from "js-cookie";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { fetchCalendars, fetchEvents, fetchMasks, type Calendar, type CalendarEvent, type Mask } from "../../api/calendar";
+import { tasksApi, type GhostPlacement, type ListFields, type Task, type TaskBoard, type TaskChanges, type TaskList, type TaskMember } from "../../api/tasks";
 import { useAppHeader } from "../../components/Header/appHeader";
+import { withMaskNames } from "../../components/planning/constants";
+import { useEnvironments } from "../../core/environments/context";
+import { environmentStorage } from "../../core/environments/storage";
 import useDocumentTitle from "../../hooks/useDocumentTitle";
+import Button from "../../ui/Button";
+import ConfirmDialog from "../../ui/ConfirmDialog";
+import type { ContextMenuItems } from "../../ui/ContextMenu";
+import type { FilePickerItem, FilePickerProps } from "../../ui/FilePicker";
+import LoadingView from "../../ui/LoadingView";
+import MultiSelect from "../../ui/MultiSelect";
+import SearchBar from "../../ui/SearchBar";
+import SegmentedControl from "../../ui/SegmentedControl";
+import Select from "../../ui/Select";
+import { useToaster } from "../../ui/toaster-context";
+import { app } from "./app";
+import BoardView from "./BoardView";
+import CardTile from "./CardTile";
+import { BoardDialog, DeleteListDialog, ListDialog } from "./dialogs";
+import { buildTaskBoard } from "./focus";
+import FocusView from "./FocusView";
+import type { FlowLink } from "./graph";
+import GraphView from "./GraphView";
+import PlanDialog from "./PlanDialog";
+import SettingsPanel, { type SettingsSection } from "./SettingsPanel";
+import TaskPanel from "./TaskPanel";
+import { cardsOf, dueDate, isFiltering, matchesFilters, moveLocally, nextSlots, NO_FILTERS, type DueFilter, type Filters } from "./model";
 
-type ScheduleMode = "hourly" | "daily" | "weekly" | "monthly" | "custom";
+const BOARD_KEY = "tasks_board";
+type View = "board" | "graph" | "focus";
+type DialogState =
+  | { kind: "board" }
+  | { kind: "list"; list: TaskList | null }
+  | { kind: "delete-list"; list: TaskList }
+  | { kind: "plan" };
 
-type ScheduleFormState = {
-  mode: ScheduleMode;
-  minute: string;
-  hour: string;
-  weekday: string;
-  dayOfMonth: string;
-  customPattern: string;
-};
-
-type JobFormState = {
-  name: string;
-  command: string;
-  enabled: boolean;
-  schedule: ScheduleFormState;
-};
-
-const weekdayOptions = [
-  { value: "0", label: "Sunday" },
-  { value: "1", label: "Monday" },
-  { value: "2", label: "Tuesday" },
-  { value: "3", label: "Wednesday" },
-  { value: "4", label: "Thursday" },
-  { value: "5", label: "Friday" },
-  { value: "6", label: "Saturday" },
-];
-
-function createScheduleState(mode: ScheduleMode = "hourly"): ScheduleFormState {
-  return {
-    mode,
-    minute: "0",
-    hour: "0",
-    weekday: "1",
-    dayOfMonth: "1",
-    customPattern: "",
-  };
-}
-
-function createDefaultFormState(): JobFormState {
-  return {
-    name: "",
-    command: "",
-    enabled: true,
-    schedule: createScheduleState("hourly"),
-  };
-}
-
-function isValidIntegerInRange(value: string, min: number, max: number): boolean {
-  const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return false;
-  }
-
-  const parsed = Number.parseInt(trimmed, 10);
-  return parsed >= min && parsed <= max;
-}
-
-function buildScheduleExpression(schedule: ScheduleFormState): string {
-  switch (schedule.mode) {
-    case "hourly":
-      return `${schedule.minute.trim()} * * * *`;
-    case "daily":
-      return `${schedule.minute.trim()} ${schedule.hour.trim()} * * *`;
-    case "weekly":
-      return `${schedule.minute.trim()} ${schedule.hour.trim()} * * ${schedule.weekday.trim()}`;
-    case "monthly":
-      return `${schedule.minute.trim()} ${schedule.hour.trim()} ${schedule.dayOfMonth.trim()} * *`;
-    case "custom":
-      return schedule.customPattern.trim();
-    default:
-      return schedule.customPattern.trim();
-  }
-}
-
-function describeSchedule(schedule: ScheduleFormState): string {
-  switch (schedule.mode) {
-    case "hourly":
-      return `Runs every hour at minute ${schedule.minute.trim() || "0"}.`;
-    case "daily":
-      return `Runs every day at ${schedule.hour.trim() || "0"}:${schedule.minute.trim() || "0"}.`;
-    case "weekly": {
-      const weekdayLabel = weekdayOptions.find((option) => option.value === schedule.weekday.trim())?.label ?? "Monday";
-      return `Runs every week on ${weekdayLabel} at ${schedule.hour.trim() || "0"}:${schedule.minute.trim() || "0"}.`;
-    }
-    case "monthly":
-      return `Runs every month on day ${schedule.dayOfMonth.trim() || "1"} at ${schedule.hour.trim() || "0"}:${schedule.minute.trim() || "0"}.`;
-    case "custom":
-      return "Enter a custom cron expression.";
-    default:
-      return "Select a schedule preset.";
-  }
-}
-
-function parseScheduleState(schedule: string): ScheduleFormState {
-  const normalized = schedule.trim().replace(/\s+/g, " ");
-
-  if (normalized === "@hourly") {
-    return createScheduleState("hourly");
-  }
-
-  if (normalized === "@daily") {
-    return createScheduleState("daily");
-  }
-
-  if (normalized === "@weekly") {
-    return createScheduleState("weekly");
-  }
-
-  if (normalized === "@monthly") {
-    return createScheduleState("monthly");
-  }
-
-  const hourly = normalized.match(/^(\d{1,2}) \* \* \* \*$/);
-  if (hourly) {
-    return {
-      ...createScheduleState("hourly"),
-      minute: hourly[1],
-    };
-  }
-
-  const daily = normalized.match(/^(\d{1,2}) (\d{1,2}) \* \* \*$/);
-  if (daily) {
-    return {
-      ...createScheduleState("daily"),
-      minute: daily[1],
-      hour: daily[2],
-    };
-  }
-
-  const weekly = normalized.match(/^(\d{1,2}) (\d{1,2}) \* \* ([0-7])$/);
-  if (weekly) {
-    return {
-      ...createScheduleState("weekly"),
-      minute: weekly[1],
-      hour: weekly[2],
-      weekday: weekly[3] === "7" ? "0" : weekly[3],
-    };
-  }
-
-  const monthly = normalized.match(/^(\d{1,2}) (\d{1,2}) (\d{1,2}) \* \*$/);
-  if (monthly) {
-    return {
-      ...createScheduleState("monthly"),
-      minute: monthly[1],
-      hour: monthly[2],
-      dayOfMonth: monthly[3],
-    };
-  }
-
-  return {
-    ...createScheduleState("custom"),
-    customPattern: schedule.trim(),
-  };
-}
-
-function validateSchedule(schedule: ScheduleFormState): string | null {
-  if (schedule.mode === "hourly" && !isValidIntegerInRange(schedule.minute, 0, 59)) {
-    return "Hourly presets need a minute between 0 and 59.";
-  }
-
-  if (schedule.mode === "daily") {
-    if (!isValidIntegerInRange(schedule.minute, 0, 59) || !isValidIntegerInRange(schedule.hour, 0, 23)) {
-      return "Daily presets need a valid hour and minute.";
-    }
-  }
-
-  if (schedule.mode === "weekly") {
-    if (
-      !isValidIntegerInRange(schedule.minute, 0, 59) ||
-      !isValidIntegerInRange(schedule.hour, 0, 23) ||
-      !isValidIntegerInRange(schedule.weekday, 0, 6)
-    ) {
-      return "Weekly presets need a valid weekday, hour and minute.";
-    }
-  }
-
-  if (schedule.mode === "monthly") {
-    if (
-      !isValidIntegerInRange(schedule.minute, 0, 59) ||
-      !isValidIntegerInRange(schedule.hour, 0, 23) ||
-      !isValidIntegerInRange(schedule.dayOfMonth, 1, 31)
-    ) {
-      return "Monthly presets need a valid day, hour and minute.";
-    }
-  }
-
-  if (schedule.mode === "custom" && !schedule.customPattern.trim()) {
-    return "Enter a cron pattern for the custom schedule.";
-  }
-
-  return null;
-}
-
-function emptyToDefault(value: string): string {
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : "-";
-}
-
-function formatClock(hour: string, minute: string): string {
-  return `${hour.trim().padStart(2, "0")}:${minute.trim().padStart(2, "0")}`;
-}
-
-function humanizeSchedule(schedule: string): string | null {
-  const parsed = parseScheduleState(schedule);
-
-  switch (parsed.mode) {
-    case "hourly":
-      return `Hourly at :${parsed.minute.trim().padStart(2, "0")}`;
-    case "daily":
-      return `Daily at ${formatClock(parsed.hour, parsed.minute)}`;
-    case "weekly": {
-      const weekday = weekdayOptions.find((option) => option.value === parsed.weekday)?.label.slice(0, 3) ?? "Mon";
-      return `${weekday} at ${formatClock(parsed.hour, parsed.minute)}`;
-    }
-    case "monthly":
-      return `Monthly, day ${parsed.dayOfMonth} at ${formatClock(parsed.hour, parsed.minute)}`;
-    default:
-      return null;
-  }
-}
-
-function formatDateTime(value?: string): string {
-  if (!value?.trim()) {
-    return "-";
-  }
-
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return value;
-  }
-
-  return parsed.toLocaleString();
-}
-
-function isManagedJob(job: CronJob): boolean {
-  return job.managed !== false;
-}
-
-function jobToForm(job: CronJob): JobFormState {
-  return {
-    name: job.name,
-    command: job.command,
-    enabled: job.enabled,
-    schedule: parseScheduleState(job.schedule),
-  };
-}
-
-type ScheduleBuilderProps = {
-  idPrefix: string;
-  value: ScheduleFormState;
-  onChange: (next: ScheduleFormState) => void;
-  disabled?: boolean;
-};
-
-function ScheduleBuilder({ idPrefix, value, onChange, disabled = false }: ScheduleBuilderProps) {
-  return (
-    <div>
-      <div>
-        <label className="block text-xs text-slate-400">
-          Schedule
-          <select
-            className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-            value={value.mode}
-            onChange={(event) => {
-              const nextMode = event.target.value as ScheduleMode;
-              if (nextMode === value.mode) {
-                return;
-              }
-
-              if (nextMode === "custom") {
-                onChange({
-                  ...createScheduleState("custom"),
-                  customPattern: buildScheduleExpression(value),
-                });
-                return;
-              }
-
-              const nextState = createScheduleState(nextMode);
-
-              if (nextMode === "hourly") {
-                onChange({
-                  ...nextState,
-                  minute: value.minute || nextState.minute,
-                });
-                return;
-              }
-
-              if (nextMode === "daily") {
-                onChange({
-                  ...nextState,
-                  minute: value.minute || nextState.minute,
-                  hour: value.hour || nextState.hour,
-                });
-                return;
-              }
-
-              if (nextMode === "weekly") {
-                onChange({
-                  ...nextState,
-                  minute: value.minute || nextState.minute,
-                  hour: value.hour || nextState.hour,
-                  weekday: value.weekday || nextState.weekday,
-                });
-                return;
-              }
-
-              onChange({
-                ...nextState,
-                minute: value.minute || nextState.minute,
-                hour: value.hour || nextState.hour,
-                dayOfMonth: value.dayOfMonth || nextState.dayOfMonth,
-              });
-            }}
-            disabled={disabled}
-          >
-            <option value="hourly">Hourly</option>
-            <option value="daily">Daily</option>
-            <option value="weekly">Weekly</option>
-            <option value="monthly">Monthly</option>
-            <option value="custom">Custom</option>
-          </select>
-        </label>
-      </div>
-
-      <div className="mt-3 grid gap-3 sm:auto-cols-fr sm:grid-flow-col">
-        {value.mode === "hourly" ? (
-          <label className="text-xs text-slate-400">
-            Minute
-            <input
-              id={`${idPrefix}-minute`}
-              type="number"
-              min={0}
-              max={59}
-              className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-              value={value.minute}
-              onChange={(event) => onChange({ ...value, minute: event.target.value })}
-              placeholder="0"
-              disabled={disabled}
-            />
-          </label>
-        ) : null}
-
-        {value.mode === "daily" ? (
-          <>
-            <label className="text-xs text-slate-400">
-              Hour
-              <input
-                id={`${idPrefix}-hour`}
-                type="number"
-                min={0}
-                max={23}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.hour}
-                onChange={(event) => onChange({ ...value, hour: event.target.value })}
-                placeholder="0"
-                disabled={disabled}
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              Minute
-              <input
-                id={`${idPrefix}-minute`}
-                type="number"
-                min={0}
-                max={59}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.minute}
-                onChange={(event) => onChange({ ...value, minute: event.target.value })}
-                placeholder="0"
-                disabled={disabled}
-              />
-            </label>
-          </>
-        ) : null}
-
-        {value.mode === "weekly" ? (
-          <>
-            <label className="text-xs text-slate-400">
-              Day of week
-              <select
-                id={`${idPrefix}-weekday`}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.weekday}
-                onChange={(event) => onChange({ ...value, weekday: event.target.value })}
-                disabled={disabled}
-              >
-                {weekdayOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-xs text-slate-400">
-              Hour
-              <input
-                id={`${idPrefix}-hour`}
-                type="number"
-                min={0}
-                max={23}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.hour}
-                onChange={(event) => onChange({ ...value, hour: event.target.value })}
-                placeholder="0"
-                disabled={disabled}
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              Minute
-              <input
-                id={`${idPrefix}-minute`}
-                type="number"
-                min={0}
-                max={59}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.minute}
-                onChange={(event) => onChange({ ...value, minute: event.target.value })}
-                placeholder="0"
-                disabled={disabled}
-              />
-            </label>
-          </>
-        ) : null}
-
-        {value.mode === "monthly" ? (
-          <>
-            <label className="text-xs text-slate-400">
-              Day of month
-              <input
-                id={`${idPrefix}-day`}
-                type="number"
-                min={1}
-                max={31}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.dayOfMonth}
-                onChange={(event) => onChange({ ...value, dayOfMonth: event.target.value })}
-                placeholder="1"
-                disabled={disabled}
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              Hour
-              <input
-                id={`${idPrefix}-hour`}
-                type="number"
-                min={0}
-                max={23}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.hour}
-                onChange={(event) => onChange({ ...value, hour: event.target.value })}
-                placeholder="0"
-                disabled={disabled}
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              Minute
-              <input
-                id={`${idPrefix}-minute`}
-                type="number"
-                min={0}
-                max={59}
-                className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-                value={value.minute}
-                onChange={(event) => onChange({ ...value, minute: event.target.value })}
-                placeholder="0"
-                disabled={disabled}
-              />
-            </label>
-          </>
-        ) : null}
-
-        {value.mode === "custom" ? (
-          <label className="text-xs text-slate-400">
-            Cron pattern
-            <textarea
-              id={`${idPrefix}-custom`}
-              className="mt-1 h-24 w-full resize-y rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm font-mono text-slate-100 outline-none disabled:opacity-60"
-              value={value.customPattern}
-              onChange={(event) => onChange({ ...value, customPattern: event.target.value })}
-              placeholder="0 2 * * *"
-              disabled={disabled}
-            />
-          </label>
-        ) : null}
-      </div>
-
-      {value.mode !== "custom" ? (
-        <p className="mt-3 text-sm text-white">{describeSchedule(value)}</p>
-      ) : null}
-    </div>
-  );
-}
-
-type RunState = "running" | "success" | "error";
-
-const RUN_FEEDBACK_MS = 2500;
-
-function RunStatusIcon({ state, className = "h-4 w-4" }: { state?: RunState; className?: string }) {
-  if (state === "running") {
-    return (
-      <span
-        aria-hidden="true"
-        className={`${className} inline-block animate-spin rounded-full border-2 border-current border-r-transparent`}
-      />
-    );
-  }
-  if (state === "success") {
-    return <HiCheck className={`${className} text-emerald-500`} aria-hidden="true" />;
-  }
-  if (state === "error") {
-    return <HiXMark className={`${className} text-red-500`} aria-hidden="true" />;
-  }
-  return null;
-}
-
-type EnabledSwitchProps = {
-  enabled: boolean;
-  onToggle: () => void;
-  disabled?: boolean;
-};
-
-function EnabledSwitch({ enabled, onToggle, disabled = false }: EnabledSwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={enabled}
-      aria-label={enabled ? "Disable task" : "Enable task"}
-      title={enabled ? "Disable task" : "Enable task"}
-      disabled={disabled}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-50 ${
-        enabled ? "border-emerald-300/40 bg-emerald-500/30" : "border-white/15 bg-white/10"
-      }`}
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle();
-      }}
-    >
-      <span
-        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-          enabled ? "translate-x-[18px]" : "translate-x-0.5"
-        }`}
-      />
-    </button>
-  );
-}
-
-type TaskFormFieldsProps = {
-  form: JobFormState;
-  onChange: (next: JobFormState) => void;
-  disabled?: boolean;
-  idPrefix: string;
-  showEnabled?: boolean;
-};
-
-function TaskFormFields({ form, onChange, disabled = false, idPrefix, showEnabled = true }: TaskFormFieldsProps) {
-  return (
-    <div className="space-y-4">
-      <label className="block text-xs text-slate-400">
-        Name
-        <input
-          className="mt-1 w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none disabled:opacity-60"
-          value={form.name}
-          onChange={(event) => onChange({ ...form, name: event.target.value })}
-          placeholder="Nightly cleanup"
-          disabled={disabled}
-          autoFocus={idPrefix === "create"}
-        />
-      </label>
-
-      <label className="block text-xs text-slate-400">
-        Command
-        <textarea
-          className="mt-1 h-28 w-full resize-y rounded-lg border border-white/10 bg-black/70 px-3 py-2.5 font-mono text-xs leading-5 text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-white/30 disabled:opacity-60"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoComplete="off"
-          value={form.command}
-          onChange={(event) => onChange({ ...form, command: event.target.value })}
-          placeholder="/usr/bin/php /var/www/app/artisan schedule:run"
-          disabled={disabled}
-        />
-      </label>
-
-      <ScheduleBuilder
-        idPrefix={`${idPrefix}-schedule`}
-        value={form.schedule}
-        onChange={(schedule) => onChange({ ...form, schedule })}
-        disabled={disabled}
-      />
-
-      {showEnabled ? (
-        <label className="inline-flex items-center gap-2 text-sm text-slate-300">
-          <input
-            type="checkbox"
-            className="h-4 w-4 rounded border-white/20 bg-white/10"
-            checked={form.enabled}
-            onChange={(event) => onChange({ ...form, enabled: event.target.checked })}
-            disabled={disabled}
-          />
-          Enabled
-        </label>
-      ) : null}
-    </div>
-  );
-}
+const settled = <T,>(result: PromiseSettledResult<T>, fallback: T): T => result.status === "fulfilled" ? result.value : fallback;
+const messageOf = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback;
 
 export default function TasksPage() {
-  useDocumentTitle("TASKS - CRON MANAGER");
+  useDocumentTitle("Tasks");
+  const navigate = useNavigate();
+  const toaster = useToaster();
+  const { active } = useEnvironments();
+  const planningEnabled = !active?.apps || active.apps.includes("calendar");
+  const graphEnabled = !active?.apps || active.apps.includes("graph");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const username = Cookies.get("user")?.trim().toLowerCase() ?? "";
 
-  const [jobs, setJobs] = useState<CronJob[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [createForm, setCreateForm] = useState<JobFormState>(createDefaultFormState());
-  const [editForm, setEditForm] = useState<JobFormState | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [runStates, setRunStates] = useState<Record<string, RunState>>({});
-  const runFeedbackTimers = useRef<Record<string, number>>({});
+  const [boards, setBoards] = useState<TaskBoard[]>([]);
+  /** Every task of the environment, archived ones included. */
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [members, setMembers] = useState<TaskMember[]>([]);
+  const [ghosts, setGhosts] = useState<GhostPlacement[]>([]);
+  // From Planning; empty when that app is disabled here.
+  const [calendars, setCalendars] = useState<Calendar[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [masks, setMasks] = useState<Mask[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timers = runFeedbackTimers.current;
-    return () => Object.values(timers).forEach((timer) => window.clearTimeout(timer));
+  const [view, setViewState] = useState<View>(() => {
+    const saved = localStorage.getItem("tasks_view");
+    return saved === "focus" || saved === "graph" ? saved : "board";
+  });
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+  /** Column the new task form is open for. */
+  const [creatingIn, setCreatingIn] = useState<string | null>(null);
+  const [settings, setSettings] = useState<SettingsSection | null>(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [deleting, setDeleting] = useState<Task | null>(null);
+  /** Changes in flight: a refresh meanwhile would show the state before them. */
+  const pending = useRef(0);
+
+  const refreshSchedule = useCallback(async () => {
+    const [schedule, planned] = await Promise.allSettled([tasksApi.fetchSchedule(), fetchEvents()]);
+    if (schedule.status === "fulfilled") setGhosts(schedule.value);
+    if (planned.status === "fulfilled") setEvents(planned.value);
   }, []);
 
-  const sortedJobs = useMemo(() => {
-    return [...jobs].sort((a, b) => a.name.localeCompare(b.name));
-  }, [jobs]);
-
-  const editingJob = useMemo(() => {
-    if (!editingId) {
-      return null;
-    }
-
-    return jobs.find((job) => job.id === editingId) ?? null;
-  }, [editingId, jobs]);
-
-  const refreshJobs = useCallback(async () => {
+  const load = useCallback(async () => {
     try {
-      setLoading(true);
-      setError(null);
-      const data = await fetchCronJobs();
-      setJobs(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load cron tasks");
+      // Boards first: opening them the first time places the existing tasks on a board.
+      const loadedBoards = await tasksApi.fetchBoards();
+      const loadedTasks = await tasksApi.fetchTasks(true);
+      if (pending.current) return;
+      setBoards(loadedBoards);
+      setTasks(loadedTasks);
+      setLoadError(null);
+      setLoaded(true);
+    } catch (reason) {
+      setLoadError(messageOf(reason, "The boards could not be loaded."));
+      return;
+    }
+    const [people, cals, mks] = await Promise.allSettled([tasksApi.fetchMembers(), fetchCalendars(), fetchMasks(), refreshSchedule()]);
+    setMembers(settled(people, []));
+    setCalendars(settled(cals, []));
+    setMasks(withMaskNames(settled(mks, [])));
+  }, [refreshSchedule]);
+
+  useEffect(() => { void load(); }, [load]);
+  // Boards are shared: catch up with the others when coming back to the tab.
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === "visible" && !pending.current) void load(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [load]);
+
+  // Automations and other members change boards too: an open one follows.
+  useEffect(() => {
+    if (!loaded) return;
+    let seen: string | null = null;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible" || pending.current) return;
+      tasksApi.fetchRevision().then((revision) => {
+        if (pending.current) return;
+        if (seen !== null && revision !== seen) void load();
+        seen = revision;
+      }).catch(() => undefined);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [loaded, load]);
+
+  // ── Open board and card ─────────────────────────────────────────────────────
+
+  const cardId = searchParams.get("card");
+  const openTask = cardId ? tasks.find((task) => task.task_id === cardId) ?? null : null;
+  const [boardId, setBoardId] = useState<string | null>(() => environmentStorage.getItem(BOARD_KEY));
+  const requestedBoard = searchParams.get("board");
+  const activeBoards = boards.filter((item) => !item.archived_at);
+  const board = boards.find((item) => item.board_id === (openTask?.board_id ?? requestedBoard ?? boardId)) ?? activeBoards[0] ?? null;
+  const currentBoardId = board?.board_id;
+  // A link to a card opens its board behind it, which stays once the card is closed.
+  useEffect(() => {
+    if (!currentBoardId) return;
+    setBoardId(currentBoardId);
+    environmentStorage.setItem(BOARD_KEY, currentBoardId);
+  }, [currentBoardId]);
+
+  const setCard = useCallback((id: string | null) => setSearchParams((params) => {
+    if (id) params.set("card", id); else params.delete("card");
+    return params;
+  }, { replace: !id }), [setSearchParams]);
+  useEffect(() => {
+    if (!loaded || !cardId || openTask) return;
+    toaster.warning("This task no longer exists");
+    setCard(null);
+  }, [loaded, cardId, openTask, setCard, toaster]);
+
+  function openCard(id: string) { setCreatingIn(null); setSettings(null); setCard(id); }
+  function openBoard(id: string) {
+    setFilters(NO_FILTERS);
+    setAddingTo(null);
+    setCreatingIn(null);
+    setBoardId(id);
+    if (view === "focus") setView("board");
+    setSearchParams((params) => { params.delete("card"); params.set("board", id); return params; });
+  }
+  function setView(next: View) {
+    setViewState(next);
+    localStorage.setItem("tasks_view", next);
+  }
+
+  // ── Changes ─────────────────────────────────────────────────────────────────
+
+  /** Runs a change; when it fails, reports it, reads the real state again and rejects. */
+  async function change<T>(action: () => Promise<T>, failure: string): Promise<T> {
+    pending.current += 1;
+    let failed = false;
+    try {
+      return await action();
+    } catch (reason) {
+      failed = true;
+      toaster.error(failure, { description: messageOf(reason, "") || undefined });
+      throw reason;
     } finally {
-      setLoading(false);
+      pending.current -= 1;
+      if (failed) void load();
     }
-  }, []);
+  }
+  const quietly = (promise: Promise<unknown>) => { void promise.catch(() => undefined); };
+  const replaceTasks = (changed: Task[]) => {
+    const byId = new Map(changed.map((task) => [task.task_id, task]));
+    setTasks((previous) => previous.map((task) => {
+      const next = byId.get(task.task_id);
+      return next ? { ...next, comment_count: task.comment_count } : task;
+    }));
+  };
+  const replaceBoard = (next: TaskBoard) => setBoards((previous) => previous.map((item) => item.board_id === next.board_id ? next : item));
 
-  useEffect(() => {
-    void refreshJobs();
-  }, [refreshJobs]);
+  async function addCard(listId: string, title: string) {
+    const created = await change(() => tasksApi.createTask({ title, list_id: listId }), "The task was not added");
+    setTasks((previous) => [...previous, created]);
+  }
 
-  useEffect(() => {
-    if (editingId && !editingJob) {
-      setEditingId(null);
-      setEditForm(null);
+  async function createCard(fields: TaskChanges & { title: string }) {
+    const created = await change(() => tasksApi.createTask(fields), "The task was not created");
+    setTasks((previous) => [...previous, created]);
+    void refreshSchedule();
+  }
+
+  /** Links two nodes of the graph: a requirement, or a deadline when a task goes to an event. */
+  function linkTasks(from: string, to: string) {
+    const [source, target] = [from, to].map((key) => key.slice(key.indexOf(":") + 1));
+    const task = tasks.find((item) => item.task_id === (to.startsWith("task:") ? target : source));
+    if (!task) return;
+    quietly(updateCard(task, to.startsWith("event:") ? { deadline_event_id: target, deadline: null }
+      : from.startsWith("event:") ? { dependency_event_ids: [...task.dependency_event_ids, source] } : { dependencies: [...task.dependencies, source] }));
+  }
+  function unlinkTasks({ from, to, kind }: FlowLink) {
+    const [source, target] = [from, to].map((key) => key.slice(key.indexOf(":") + 1));
+    const task = tasks.find((item) => item.task_id === (kind === "deadline" ? source : target));
+    if (!task) return;
+    quietly(updateCard(task, kind === "deadline" ? { deadline_event_id: null }
+      : { dependencies: task.dependencies.filter((id) => id !== source), dependency_event_ids: task.dependency_event_ids.filter((id) => id !== source) }));
+  }
+
+  async function updateCard(task: Task, patch: TaskChanges) {
+    const { archived, ...fields } = patch;
+    setTasks((previous) => previous.map((item) => item.task_id === task.task_id
+      ? { ...item, ...fields, ...(archived === undefined ? {} : { archived_at: archived ? new Date().toISOString() : null }) } : item));
+    const updated = await change(() => tasksApi.updateTask(task.task_id, patch), "The task was not saved");
+    replaceTasks([updated]);
+    void refreshSchedule();
+    return updated;
+  }
+
+  async function moveCard(taskId: string, listId: string, beforeId: string | null) {
+    setTasks((previous) => moveLocally(previous, taskId, listId, beforeId, boards));
+    const ordered = await change(() => tasksApi.moveTask(taskId, listId, beforeId), "The task was not moved");
+    replaceTasks(ordered);
+    void refreshSchedule();
+  }
+
+  async function duplicateCard(task: Task) {
+    const copy = await change(() => tasksApi.duplicateTask(task.task_id), "The task was not duplicated");
+    setTasks((previous) => [...previous, copy]);
+    void refreshSchedule();
+    return copy;
+  }
+
+  async function deleteCard(task: Task) {
+    await change(() => tasksApi.deleteTask(task.task_id), "The task was not deleted");
+    if (cardId === task.task_id) setCard(null);
+    setTasks((previous) => previous.filter((item) => item.task_id !== task.task_id)
+      .map((item) => ({ ...item, dependencies: item.dependencies.filter((id) => id !== task.task_id) })));
+    void refreshSchedule();
+  }
+
+  function archiveCard(task: Task) {
+    quietly(updateCard(task, { archived: true }).then(() => toaster.success("Task archived", {
+      action: { label: "Undo", onClick: () => quietly(updateCard(task, { archived: false })) },
+    })));
+  }
+
+  async function startCard(task: Task, replaceTaskId?: string) {
+    const { started, completed } = await tasksApi.startTask(task.task_id, replaceTaskId);
+    replaceTasks(completed ? [started, completed] : [started]);
+    void refreshSchedule();
+  }
+
+  async function moveList(listId: string, beforeId: string | null) {
+    if (!board) return;
+    const others = board.lists.filter((list) => list.list_id !== listId);
+    const moved = board.lists.find((list) => list.list_id === listId);
+    if (!moved) return;
+    const index = beforeId ? others.findIndex((list) => list.list_id === beforeId) : -1;
+    others.splice(index < 0 ? others.length : index, 0, moved);
+    replaceBoard({ ...board, lists: others });
+    const lists = await change(() => tasksApi.reorderLists(board.board_id, others.map((list) => list.list_id)), "The column was not moved");
+    replaceBoard({ ...board, lists });
+  }
+
+  async function saveList(list: TaskList | null, fields: ListFields) {
+    if (!board) return;
+    if (list) {
+      const updated = await tasksApi.updateList(list.list_id, fields);
+      replaceBoard({ ...board, lists: board.lists.map((item) => item.list_id === updated.list_id ? updated : item) });
+      if (updated.status !== list.status) await load();
+    } else {
+      const created = await tasksApi.createList(board.board_id, fields);
+      replaceBoard({ ...board, lists: [...board.lists, created] });
     }
-  }, [editingId, editingJob]);
+  }
 
-  useEffect(() => {
-    if (!editingId || createModalOpen) {
-      return;
-    }
+  async function saveBoard(fields: { name: string; color: string; lists?: ListFields[] }) {
+    const created = await tasksApi.createBoard(fields);
+    setBoards((previous) => [...previous, created]);
+    openBoard(created.board_id);
+  }
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setEditingId(null);
-        setEditForm(null);
-      }
-    };
+  // ── Derived ─────────────────────────────────────────────────────────────────
 
-    window.addEventListener("keydown", handleKeyDown);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 60_000); return () => window.clearInterval(timer); }, []);
+  const archivedBoards = useMemo(() => new Set(boards.filter((item) => item.archived_at).map((item) => item.board_id)), [boards]);
+  const openTasks = useMemo(() => tasks.filter((task) => !task.archived_at && !(task.board_id && archivedBoards.has(task.board_id))), [tasks, archivedBoards]);
+  // Prerequisites count even when they are archived.
+  const { blockedReason, requirements } = useMemo(() => buildTaskBoard(tasks, events, ghosts, now), [tasks, events, ghosts, now]);
+  const slots = useMemo(() => nextSlots(events, ghosts, now), [events, ghosts, now]);
+  const visible = useMemo(() => isFiltering(filters)
+    ? new Set(tasks.filter((task) => matchesFilters(task, filters, events, now)).map((task) => task.task_id)) : null, [tasks, filters, events, now]);
+  const boardTasks = board ? tasks.filter((task) => task.board_id === board.board_id) : [];
+  const blockedOf = (task: Task) => task.status === "todo" ? blockedReason(task) : null;
 
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [editingId, createModalOpen]);
+  /** Opens the form of a new task, in the first column unless one is given. */
+  function newTask(listId?: string) {
+    const target = listId ?? board?.lists[0]?.list_id;
+    if (!target) return;
+    if (cardId) setCard(null);
+    setSettings(null);
+    setCreatingIn(target);
+  }
+  function openInGraph(graphId?: string) {
+    if (!board) return;
+    navigate(graphId ? `/graph/${encodeURIComponent(graphId)}` : `/graph?tasks=${encodeURIComponent(board.board_id)}`);
+  }
 
-  useEffect(() => {
-    if (!createModalOpen) {
-      return;
-    }
+  const cardMenu = (task: Task): ContextMenuItems => {
+    const lists = board?.lists ?? [];
+    const cards = task.list_id ? cardsOf(tasks, task.list_id) : [];
+    const index = cards.findIndex((item) => item.task_id === task.task_id);
+    return [
+      { label: "Edit task", icon: <PencilIcon />, onSelect: () => openCard(task.task_id) },
+      { label: "Duplicate", icon: <DocumentDuplicateIcon />, onSelect: () => quietly(duplicateCard(task)) },
+      { type: "separator" },
+      { type: "label", label: "Move to" },
+      ...lists.filter((list) => list.list_id !== task.list_id)
+        .map((list) => ({ id: list.list_id, label: list.name, icon: <ArrowRightIcon />, onSelect: () => quietly(moveCard(task.task_id, list.list_id, null)) })),
+      index > 0 && { label: "Top of the column", onSelect: () => quietly(moveCard(task.task_id, task.list_id!, cards[0].task_id)) },
+      index >= 0 && index < cards.length - 1 && { label: "Bottom of the column", onSelect: () => quietly(moveCard(task.task_id, task.list_id!, null)) },
+      { type: "separator" },
+      { label: "Archive", icon: <ArchiveBoxIcon />, onSelect: () => archiveCard(task) },
+      { label: "Delete", icon: <TrashIcon />, tone: "danger", onSelect: () => setDeleting(task) },
+    ];
+  };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setCreateModalOpen(false);
-        setCreateForm(createDefaultFormState());
-      }
-    };
+  const listMenu = (list: TaskList): ContextMenuItems => {
+    const lists = board?.lists ?? [];
+    const index = lists.findIndex((item) => item.list_id === list.list_id);
+    const cards = cardsOf(tasks, list.list_id);
+    return [
+      { label: "New task", icon: <PlusIcon />, onSelect: () => newTask(list.list_id) },
+      { label: "Edit column", icon: <PencilIcon />, onSelect: () => setDialog({ kind: "list", list }) },
+      { type: "separator" },
+      index > 0 && { label: "Move left", icon: <ArrowLeftIcon />, onSelect: () => quietly(moveList(list.list_id, lists[index - 1].list_id)) },
+      index < lists.length - 1 && { label: "Move right", icon: <ArrowRightIcon />, onSelect: () => quietly(moveList(list.list_id, lists[index + 2]?.list_id ?? null)) },
+      { type: "separator" },
+      { label: "Archive all tasks", icon: <ArchiveBoxIcon />, disabled: !cards.length,
+        onSelect: () => quietly(Promise.all(cards.map((task) => updateCard(task, { archived: true }))).then(() => toaster.success(`${cards.length} task${cards.length === 1 ? "" : "s"} archived`))) },
+      { label: "Delete column", icon: <TrashIcon />, tone: "danger", disabled: lists.length <= 1, title: lists.length <= 1 ? "A board needs at least one column" : undefined,
+        onSelect: () => setDialog({ kind: "delete-list", list }) },
+    ];
+  };
 
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [createModalOpen]);
-
-  const openCreateModal = useCallback(() => {
-    setError(null);
-    setMessage(null);
-    setCreateForm(createDefaultFormState());
-    setCreateModalOpen(true);
-  }, []);
-
-  const headerConfig = useMemo(
-    () => ({
-      menus: [
-        {
-          label: "File",
-          items: [
-            { name: "New task", shortcut: "N", disabled: createModalOpen, action: openCreateModal },
-            { name: "Refresh", shortcut: "R", disabled: loading, action: () => void refreshJobs() },
-          ],
-        },
+  const busy = !loaded || !!dialog || !!openTask || !!creatingIn || !!deleting;
+  const picker: FilePickerProps = {
+    label: "Boards", recentKey: "tasks_recent_boards", loading: !loaded && !loadError, placeholder: "Open board",
+    sections: [{ id: "boards", label: "Boards", icon: <ViewColumnsIcon /> }, { id: "archived", label: "Archived", icon: <ArchiveBoxIcon /> }],
+    items: boards.map((item): FilePickerItem => ({
+      id: item.board_id, name: item.name, section: item.archived_at ? "archived" : "boards", icon: <ViewColumnsIcon />, color: item.color,
+      updatedAt: item.updated_at, meta: tasks.filter((task) => task.board_id === item.board_id && !task.archived_at).length,
+      actions: [
+        { label: "Board settings", icon: <Cog6ToothIcon />, onSelect: () => { openBoard(item.board_id); setSettings("board"); } },
+        ...(graphEnabled && !item.archived_at ? [{ label: "Open in Graph", icon: <ShareIcon />, onSelect: () => navigate(`/graph?tasks=${encodeURIComponent(item.board_id)}`) }] : []),
       ],
-    }),
-    [createModalOpen, loading, openCreateModal, refreshJobs],
-  );
-
-  useAppHeader(headerConfig);
-
-  const closeCreateModal = () => {
-    setCreateModalOpen(false);
-    setCreateForm(createDefaultFormState());
+    })),
+    selected: board ? [board.board_id] : [],
+    onSelect: openBoard,
+    actions: [{ label: "New board", icon: <PlusIcon />, onSelect: () => setDialog({ kind: "board" }) }],
   };
+  useAppHeader({
+    picker,
+    menus: [
+      { label: "File", items: [
+        { name: "New task", shortcut: "N", disabled: busy || !board, action: () => newTask() },
+        { name: "New column", disabled: busy || !board, action: () => { setView("board"); setDialog({ kind: "list", list: null }); } },
+        { name: "New board", shortcut: "Shift+N", disabled: busy, action: () => setDialog({ kind: "board" }) },
+      ] },
+      { label: "Board", items: [
+        { name: "Settings", disabled: busy || !board, action: () => setSettings("board") },
+        { name: "Labels", disabled: busy || !board, action: () => setSettings("labels") },
+        ...(graphEnabled ? [{ name: "Automations", disabled: busy || !board, action: () => setSettings("automations") },
+          { name: "Open in Graph", disabled: busy || !board, action: () => openInGraph() }] : []),
+        ...(planningEnabled ? [{ name: "Generate to planning", shortcut: "G", disabled: busy, action: () => setDialog({ kind: "plan" }) }] : []),
+        { name: "Archived tasks", disabled: busy || !board, action: () => setSettings("archive") },
+      ] },
+      { label: "View", items: [
+        { name: "Board", disabled: busy, action: () => setView("board") },
+        { name: "Graph", disabled: busy, action: () => setView("graph") },
+        { name: "Focus", disabled: busy, action: () => setView("focus") },
+        { name: "Refresh", shortcut: "R", disabled: busy, action: () => { void load(); } },
+      ] },
+    ],
+    status: { tone: loadError ? "error" : loaded ? "idle" : "pending", text: loadError ?? (loaded ? "" : "Loading…") },
+  });
 
-  const clearEditing = () => {
-    setEditingId(null);
-    setEditForm(null);
-  };
-
-  const onSubmitCreate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-
-    const scheduleError = validateSchedule(createForm.schedule);
-    if (!createForm.name.trim() || !createForm.command.trim() || scheduleError) {
-      setError(!createForm.name.trim() || !createForm.command.trim() ? "Name and command are required." : scheduleError);
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    setMessage(null);
-
-    const payload = {
-      name: createForm.name.trim(),
-      schedule: buildScheduleExpression(createForm.schedule),
-      command: createForm.command.trim(),
-      enabled: createForm.enabled,
-    };
-
-    try {
-      const created = await createCronJob(payload);
-      setJobs((previous) => [created, ...previous]);
-      setMessage("Task created.");
-      closeCreateModal();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save task");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const startEdit = (job: CronJob) => {
-    setEditForm(jobToForm(job));
-    setEditingId(job.id);
-    setMessage(null);
-    setError(null);
-  };
-
-  const onSubmitEdit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-
-    if (!editingId || !editForm) {
-      return;
-    }
-
-    const scheduleError = validateSchedule(editForm.schedule);
-    if (!editForm.name.trim() || !editForm.command.trim() || scheduleError) {
-      setError(!editForm.name.trim() || !editForm.command.trim() ? "Name and command are required." : scheduleError);
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    setMessage(null);
-
-    const payload = {
-      name: editForm.name.trim(),
-      schedule: buildScheduleExpression(editForm.schedule),
-      command: editForm.command.trim(),
-      enabled: editForm.enabled,
-    };
-
-    try {
-      const updated = await updateCronJob(editingId, payload);
-      setJobs((previous) => previous.map((item) => (item.id === editingId ? updated : item)));
-      setEditForm(jobToForm(updated));
-      setMessage("Task updated.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save task");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDelete = async (job: CronJob) => {
-    if (!window.confirm(`Delete cron task "${job.name}"?`)) {
-      return;
-    }
-
-    setError(null);
-    setMessage(null);
-
-    try {
-      await deleteCronJob(job.id);
-      setJobs((previous) => previous.filter((item) => item.id !== job.id));
-      if (editingId === job.id) {
-        clearEditing();
-      }
-      setMessage("Task deleted.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to delete task");
-    }
-  };
-
-  const toggleJob = async (job: CronJob) => {
-    setError(null);
-    setMessage(null);
-
-    try {
-      const updated = await updateCronJob(job.id, { enabled: !job.enabled });
-      setJobs((previous) => previous.map((item) => (item.id === job.id ? updated : item)));
-      if (editingId === job.id) {
-        setEditForm((current) => (current ? { ...current, enabled: updated.enabled } : current));
-      }
-      setMessage(updated.enabled ? "Task enabled." : "Task disabled.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update task status");
-    }
-  };
-
-  const setRunState = (jobId: string, state: RunState | null) => {
-    window.clearTimeout(runFeedbackTimers.current[jobId]);
-    delete runFeedbackTimers.current[jobId];
-    setRunStates((previous) => {
-      const next = { ...previous };
-      if (state) {
-        next[jobId] = state;
-      } else {
-        delete next[jobId];
-      }
-      return next;
-    });
-    if (state === "success" || state === "error") {
-      runFeedbackTimers.current[jobId] = window.setTimeout(() => setRunState(jobId, null), RUN_FEEDBACK_MS);
-    }
-  };
-
-  const runJobManually = async (job: CronJob) => {
-    if (runStates[job.id] === "running") {
-      return;
-    }
-
-    setError(null);
-    setMessage(null);
-    setRunState(job.id, "running");
-
-    try {
-      const result = await runCronJob(job.id);
-      const output = result.stdout.trim() || result.stderr.trim();
-      if (result.exitCode !== 0) {
-        setRunState(job.id, "error");
-        setError(`Task exited with code ${result.exitCode}${output ? `: ${output.slice(0, 140)}` : "."}`);
-        return;
-      }
-      setRunState(job.id, "success");
-      setMessage(output ? `Task ran successfully: ${output.slice(0, 140)}` : "Task ran successfully.");
-    } catch (err) {
-      setRunState(job.id, "error");
-      setError(err instanceof Error ? err.message : "Unable to run task");
-    }
-  };
+  if (!loaded && !loadError) return <LoadingView app={app} title="Tasks" step="Loading boards…" />;
 
   return (
-    <div className="h-full w-full overflow-auto bg-black text-white">
-      <div className="pointer-events-none fixed inset-0">
-        <div className="absolute -left-24 -top-20 h-72 w-72 rounded-full bg-orange-500/10 blur-3xl" />
-        <div className="absolute right-0 top-12 h-72 w-72 rounded-full bg-red-500/10 blur-3xl" />
-        <div className="absolute bottom-0 left-1/3 h-72 w-72 rounded-full bg-amber-500/10 blur-3xl" />
-      </div>
-
-      <div className="relative z-10 flex h-full w-full flex-col">
-        <header className="shrink-0 border-b border-white/10 bg-black/30 px-4 py-3 backdrop-blur-md lg:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-2xl font-semibold">Task Manager</h1>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-sm font-semibold text-slate-100 transition hover:bg-white/10"
-                onClick={() => {
-                  void refreshJobs();
-                }}
-              >
-                Refresh
-              </button>
-              <button
-                type="button"
-                className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-400"
-                onClick={openCreateModal}
-              >
-                + Create task
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <div className="flex-1 overflow-auto px-4 py-4 lg:px-6">
-          <div
-            className={`grid grid-cols-1 gap-4 ${editingJob ? "xl:grid-cols-[minmax(0,1fr)_440px]" : ""}`}
-          >
-            <section className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-black/40 backdrop-blur-md">
-              <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Scheduled tasks</h2>
-                {!loading ? (
-                  <span className="text-xs text-slate-500">
-                    {sortedJobs.filter((job) => job.enabled).length} / {sortedJobs.length} active
-                  </span>
-                ) : null}
-              </div>
-
-              {loading && sortedJobs.length === 0 ? <div className="px-4 py-6 text-sm text-slate-400">Loading tasks...</div> : null}
-
-              {!loading && sortedJobs.length === 0 ? (
-                <div className="m-4 rounded-lg border border-dashed border-white/15 bg-white/5 p-6 text-sm text-slate-400">
-                  No cron jobs found. Use the <span className="text-orange-300">+ Create task</span> button to create your first task.
-                </div>
-              ) : null}
-
-              {sortedJobs.length > 0 ? (
-                <ul className="divide-y divide-white/5">
-                  {sortedJobs.map((job) => {
-                    const managed = isManagedJob(job);
-                    const selected = editingId === job.id;
-                    const recurrence = humanizeSchedule(job.schedule);
-
-                    return (
-                      <li key={job.id}>
-                        <div
-                          className={`group relative flex cursor-pointer items-center gap-3 px-4 py-3 transition focus-within:bg-white/[0.04] ${
-                            selected ? "bg-orange-500/10" : "hover:bg-white/[0.04]"
-                          }`}
-                          onClick={() => startEdit(job)}
-                        >
-                          <span
-                            className={`absolute inset-y-0 left-0 w-0.5 transition ${selected ? "bg-orange-400" : "bg-transparent"}`}
-                            aria-hidden="true"
-                          />
-
-                          <EnabledSwitch enabled={job.enabled} onToggle={() => void toggleJob(job)} />
-
-                          <div className="flex min-w-0 flex-1 items-center gap-3">
-                            <h3 className="min-w-0">
-                              <button
-                                type="button"
-                                aria-expanded={selected}
-                                className={`block max-w-full truncate text-left text-sm font-medium outline-none focus-visible:underline ${
-                                  job.enabled ? "text-slate-100" : "text-slate-500"
-                                }`}
-                                title={job.name}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  startEdit(job);
-                                }}
-                              >
-                                {job.name}
-                              </button>
-                            </h3>
-                            {!managed ? (
-                              <span
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400"
-                                title="Defined outside ServerHub"
-                              >
-                                <HiOutlineUsers className="h-3 w-3" aria-hidden="true" />
-                                External
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-2" title={recurrence ?? undefined}>
-                            {recurrence ? (
-                              <span className="hidden text-xs text-slate-400 md:inline">{recurrence}</span>
-                            ) : null}
-                            <code className="rounded-md border border-amber-300/15 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-200">
-                              {emptyToDefault(job.schedule)}
-                            </code>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1 opacity-60 transition group-hover:opacity-100 group-focus-within:opacity-100">
-                            <button
-                              type="button"
-                              aria-label="Run task"
-                              title="Run now"
-                              aria-busy={runStates[job.id] === "running"}
-                              disabled={runStates[job.id] === "running"}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-300 transition hover:bg-emerald-500/15 hover:text-emerald-200 disabled:cursor-not-allowed"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void runJobManually(job);
-                              }}
-                            >
-                              {runStates[job.id] ? (
-                                <RunStatusIcon state={runStates[job.id]} />
-                              ) : (
-                                <HiOutlinePlay className="h-4 w-4" aria-hidden="true" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Delete task"
-                              title="Delete"
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-300 transition hover:bg-red-500/15 hover:text-red-200"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void handleDelete(job);
-                              }}
-                            >
-                              <HiOutlineTrash className="h-4 w-4" aria-hidden="true" />
-                            </button>
-                            <HiOutlineChevronRight
-                              className={`ml-1 h-4 w-4 transition ${selected ? "text-orange-300" : "text-slate-600 group-hover:text-slate-400"}`}
-                              aria-hidden="true"
-                            />
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
-            </section>
-
-            {editingJob && editForm ? (
-              <>
-                <div
-                  className="absolute inset-0 z-[110] bg-black/50 xl:hidden"
-                  onClick={clearEditing}
-                  aria-hidden="true"
-                />
-                <aside className="absolute inset-y-0 right-0 z-[111] flex w-full max-w-md flex-col overflow-hidden border-l border-white/10 bg-zinc-950 shadow-2xl xl:sticky xl:inset-auto xl:top-0 xl:z-auto xl:max-h-[calc(100vh-10rem)] xl:max-w-none xl:rounded-xl xl:border xl:bg-black/40 xl:shadow-none">
-                  <div className="flex shrink-0 items-center gap-3 border-b border-white/10 px-4 py-3">
-                    <EnabledSwitch enabled={editingJob.enabled} onToggle={() => void toggleJob(editingJob)} />
-                    <h2
-                      className={`min-w-0 flex-1 truncate text-base font-semibold ${editingJob.enabled ? "text-white" : "text-slate-400"}`}
-                      title={editingJob.name}
-                    >
-                      {editingJob.name}
-                    </h2>
-                    <button
-                      type="button"
-                      className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
-                      onClick={clearEditing}
-                      aria-label="Close details panel"
-                      title="Close"
-                    >
-                      <HiOutlineXMark className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  <form className="flex min-h-0 flex-1 flex-col" onSubmit={onSubmitEdit}>
-                    <div className="flex-1 space-y-6 overflow-auto p-4">
-                      <TaskFormFields
-                        idPrefix="edit"
-                        form={editForm}
-                        onChange={(next) => setEditForm(next)}
-                        disabled={submitting}
-                        showEnabled={false}
-                      />
-
-                      <section className="border-t border-white/10 pt-4">
-                        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Details</h3>
-                        <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
-                          <dt className="text-slate-500">Cron</dt>
-                          <dd className="font-mono text-amber-200">{buildScheduleExpression(editForm.schedule) || "-"}</dd>
-                          <dt className="text-slate-500">Last run</dt>
-                          <dd className="text-slate-200">{formatDateTime(editingJob.lastRun)}</dd>
-                          <dt className="text-slate-500">Next run</dt>
-                          <dd className="text-slate-200">{formatDateTime(editingJob.nextRun)}</dd>
-                          <dt className="text-slate-500">Source</dt>
-                          <dd className="text-slate-200">{isManagedJob(editingJob) ? "Managed by ServerHub" : "External crontab"}</dd>
-                          <dt className="text-slate-500">ID</dt>
-                          <dd className="break-all font-mono text-slate-400">{editingJob.id}</dd>
-                        </dl>
-                      </section>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-black/30 px-4 py-3">
-                      <button
-                        type="button"
-                        aria-busy={runStates[editingJob.id] === "running"}
-                        disabled={runStates[editingJob.id] === "running"}
-                        className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black transition hover:bg-slate-200 disabled:cursor-progress"
-                        onClick={() => {
-                          void runJobManually(editingJob);
-                        }}
-                      >
-                        {runStates[editingJob.id] ? (
-                          <RunStatusIcon state={runStates[editingJob.id]} />
-                        ) : (
-                          <HiPlay className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                        )}
-                        {runStates[editingJob.id] === "running"
-                          ? "Running..."
-                          : runStates[editingJob.id] === "success"
-                            ? "Done"
-                            : runStates[editingJob.id] === "error"
-                              ? "Failed"
-                              : "Run now"}
-                      </button>
-                      <div className="ml-auto flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="rounded-lg px-3 py-2 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white disabled:opacity-60"
-                          onClick={() => setEditForm(jobToForm(editingJob))}
-                          disabled={submitting}
-                        >
-                          Reset
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={submitting}
-                          className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-400 disabled:opacity-60"
-                        >
-                          {submitting ? "Saving..." : "Save"}
-                        </button>
-                      </div>
-                    </div>
-                  </form>
-                </aside>
-              </>
-            ) : null}
-          </div>
-
-          {error ? (
-            <div className="mt-4 rounded-lg border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">{error}</div>
-          ) : null}
-
-          {message ? (
-            <div className="mt-4 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{message}</div>
-          ) : null}
+    <div className="flex h-full flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/10 bg-black px-2 py-1.5 sm:px-3">
+        <h1 className="mr-1 flex min-w-0 items-center gap-2 text-base font-semibold text-white">
+          {view !== "focus" && board && <span className="h-3 w-3 shrink-0 rounded-sm" style={{ backgroundColor: board.color }} />}
+          <span className="truncate">{view === "focus" ? "Focus" : board?.name ?? "Tasks"}</span>
+          {view !== "focus" && board?.archived_at && <span className="text-xs font-normal text-amber-200">Archived</span>}
+        </h1>
+        <SegmentedControl<View> label="Tasks view" hideLabel value={view} onChange={setView} className="shrink-0"
+          options={[{ value: "board", label: "Board" }, { value: "graph", label: "Graph" }, { value: "focus", label: "Focus" }]} />
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+          {view !== "focus" && board && <>
+            <SearchBar label="Search tasks" placeholder="Search tasks" className="w-44" value={filters.query}
+              onChange={(event) => setFilters({ ...filters, query: event.target.value })} />
+            <MultiSelect label="Labels" prefix="Labels" placeholder="All" bulkActions={false} value={filters.labels} onChange={(labels) => setFilters({ ...filters, labels })}
+              options={board.labels.map((label) => ({ value: label.label_id, label: label.name, color: label.color }))} />
+            {members.length > 1 && <MultiSelect label="Members" prefix="Members" placeholder="All" bulkActions={false} value={filters.members}
+              onChange={(chosen) => setFilters({ ...filters, members: chosen })} options={members.map((member) => ({ value: member.user_id, label: member.username }))} />}
+            <Select<DueFilter> label="Deadline" prefix="Deadline" placeholder="Any" highlight value={filters.due} onChange={(due) => setFilters({ ...filters, due })}
+              onClear={() => setFilters({ ...filters, due: null })}
+              options={[{ value: "overdue", label: "Overdue" }, { value: "week", label: "Next 7 days" }, { value: "none", label: "No deadline" }]} />
+            <button type="button" aria-label="Board settings" aria-pressed={!!settings} title="Board settings: labels, columns, automations" onClick={() => setSettings(settings ? null : "labels")}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${settings ? "border-white/30 bg-white/15 text-white" : "border-white/15 bg-white/5 text-gray-200 hover:bg-white/10"}`}><Cog6ToothIcon className="h-4 w-4" /></button>
+          </>}
+          <Button disabled={busy || !board} aria-keyshortcuts="N" title="New task — N" onClick={() => newTask()}><PlusIcon className="h-3.5 w-3.5" />New task</Button>
+          {planningEnabled && <Button variant="secondary" disabled={busy} aria-keyshortcuts="G"
+            title="Place these tasks in the calendar — G" onClick={() => setDialog({ kind: "plan" })}>
+            <CalendarDaysIcon className="h-3.5 w-3.5" />Generate to planning
+          </Button>}
         </div>
       </div>
 
-      {createModalOpen ? (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-3xl overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-white/10 px-5 py-4">
-              <div>
-                <p className="text-xs uppercase tracking-wide text-slate-400">New task</p>
-                <h2 className="mt-1 text-xl font-semibold text-white">Create cron job</h2>
-              </div>
+      {loadError && <div role="alert" className="flex items-center justify-between gap-3 bg-red-500/10 px-4 py-2 text-xs text-red-200">
+        <span>{loadError}</span><button type="button" className="underline" onClick={() => void load()}>Retry</button>
+      </div>}
 
-              <button
-                type="button"
-                className="rounded-md border border-white/10 bg-white/5 p-2 text-slate-300 transition hover:bg-white/10 hover:text-white"
-                onClick={closeCreateModal}
-                aria-label="Close create task modal"
-                title="Close"
-              >
-                <HiOutlineXMark className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+      <div className="relative flex min-h-0 min-w-0 flex-1">
+      {view === "focus" && loaded && <FocusView tasks={openTasks} events={events} ghosts={ghosts} boards={boards} onEdit={(task) => openCard(task.task_id)} onStart={startCard} />}
+      {view === "board" && board && <BoardView board={board} tasks={boardTasks} visible={visible} addingTo={addingTo} selectedId={cardId} onAddingTo={setAddingTo}
+        cardMenu={cardMenu} listMenu={listMenu} onOpenCard={(task) => openCard(task.task_id)} onAddCard={addCard}
+        onMoveCard={(id, listId, beforeId) => quietly(moveCard(id, listId, beforeId))} onMoveList={(id, beforeId) => quietly(moveList(id, beforeId))}
+        onAddList={() => setDialog({ kind: "list", list: null })}
+        renderCard={(task) => <CardTile task={task} labels={board.labels} members={members} due={dueDate(task, events)} slot={slots.get(task.task_id)}
+          dueEvent={events.find((event) => event.event_id === task.deadline_event_id)?.title} requirements={requirements(task)} blocked={blockedOf(task)} now={now} />} />}
+      {view === "graph" && board && <GraphView shown={boardTasks.filter((task) => !task.archived_at)} tasks={tasks} boards={boards} boardId={board.board_id} events={events} slots={slots}
+        visible={visible} blockedOf={blockedOf} now={now} selectedId={cardId} onOpen={(task) => openCard(task.task_id)} onLink={linkTasks} onUnlink={unlinkTasks} />}
 
-            <form className="max-h-[calc(100vh-6rem)] overflow-auto p-5" onSubmit={onSubmitCreate}>
-              <TaskFormFields
-                idPrefix="create"
-                form={createForm}
-                onChange={(next) => setCreateForm(next)}
-                disabled={submitting}
-              />
+      {/* The form stays mounted under the settings, with what was typed. */}
+      {(openTask || creatingIn) && <div className={settings ? "hidden" : "contents"}>
+        <TaskPanel key={openTask?.task_id ?? "new"} task={openTask ?? undefined} listId={creatingIn ?? undefined} tasks={openTasks} boards={boards} members={members} calendars={calendars}
+          events={events} masks={masks} username={username} slot={openTask ? slots.get(openTask.task_id) : undefined} blocked={openTask ? blockedOf(openTask) : null}
+          onCreate={createCard} onChange={(patch) => openTask ? updateCard(openTask, patch) : Promise.resolve()}
+          onMove={(listId) => { if (openTask) quietly(moveCard(openTask.task_id, listId, null)); }}
+          onEditLabels={() => setSettings("labels")} onDuplicate={() => { if (openTask) quietly(duplicateCard(openTask).then((copy) => setCard(copy.task_id))); }}
+          onDelete={() => openTask ? deleteCard(openTask) : Promise.resolve()}
+          onCommentCount={(count) => setTasks((previous) => previous.map((item) => item.task_id === openTask?.task_id ? { ...item, comment_count: count } : item))}
+          onOpenPlanning={planningEnabled ? () => navigate("/planning") : undefined} onClose={() => { setCreatingIn(null); if (openTask) setCard(null); }} />
+      </div>}
+      {settings && board && <SettingsPanel section={settings} onSection={setSettings} board={board} tasks={boardTasks} graphEnabled={graphEnabled} onClose={() => setSettings(null)}
+        onCreateLabel={async (fields) => { const label = await change(() => tasksApi.createLabel(board.board_id, fields), "The label was not added"); replaceBoard({ ...board, labels: [...board.labels, label] }); }}
+        onUpdateLabel={(labelId, patch) => quietly(change(() => tasksApi.updateLabel(labelId, patch), "The label was not saved")
+          .then((label) => replaceBoard({ ...board, labels: board.labels.map((item) => item.label_id === labelId ? label : item) })))}
+        onDeleteLabel={(labelId) => quietly(change(() => tasksApi.deleteLabel(labelId), "The label was not deleted").then(() => load()))}
+        onUpdateBoard={(patch) => quietly(change(() => tasksApi.updateBoard(board.board_id, patch), "The board was not saved").then(replaceBoard))}
+        onArchiveBoard={() => quietly(change(() => tasksApi.updateBoard(board.board_id, { archived: !board.archived_at }), "The board was not saved").then(replaceBoard))}
+        onDeleteBoard={async () => { await change(() => tasksApi.deleteBoard(board.board_id), "The board was not deleted").then(() => { setSettings(null); return load(); }).catch(() => undefined); }}
+        onEditList={(list) => setDialog({ kind: "list", list })} onOpenGraph={(graphId) => openInGraph(graphId)}
+        onRestore={(task) => quietly(updateCard(task, { archived: false }))} onDeleteTask={(task) => quietly(deleteCard(task))} />}
+      </div>
 
-              <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-white/10 pt-4">
-                <button
-                  type="button"
-                  className="rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-sm text-slate-200 transition hover:bg-white/10"
-                  onClick={closeCreateModal}
-                  disabled={submitting}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-400 disabled:opacity-60"
-                >
-                  {submitting ? "Creating..." : "Create task"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+      {dialog?.kind === "board" && <BoardDialog onSave={saveBoard} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "list" && <ListDialog list={dialog.list} onSave={(fields) => saveList(dialog.list, fields)} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "delete-list" && board && <DeleteListDialog list={dialog.list} board={board}
+        cardCount={tasks.filter((task) => task.list_id === dialog.list.list_id).length}
+        onDelete={async (moveTo) => { await tasksApi.deleteList(dialog.list.list_id, moveTo); await load(); }} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "plan" && <PlanDialog boardIds={view !== "focus" && board && !board.archived_at ? [board.board_id] : null}
+        onOpenPlanning={() => navigate("/planning")} onClose={() => setDialog(null)} onApplied={() => { setDialog(null); void refreshSchedule(); }} />}
+
+      <ConfirmDialog open={!!deleting} tone="danger" title="Delete task" confirmLabel="Delete task" onCancel={() => setDeleting(null)}
+        description={`“${deleting?.title ?? ""}” is deleted for good, with its comments. Archive it instead to be able to restore it.`}
+        onConfirm={() => { if (deleting) quietly(deleteCard(deleting)); setDeleting(null); }} />
     </div>
   );
 }

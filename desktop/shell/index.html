@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'" />
+    <title>Polarstar</title>
+    <link rel="stylesheet" href="shell.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <button id="menu" class="mark" type="button"><img src="../assets/star.svg" alt="" /></button>
+      <nav>
+        <button id="back" type="button"><svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5" /></svg></button>
+        <button id="forward" type="button"><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5" /></svg></button>
+        <button id="reload" type="button"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3" /></svg></button>
+      </nav>
+      <p id="title"></p>
+      <button id="notice" type="button" hidden><i></i><span role="status"></span></button>
+      <div id="progress"></div>
+    </header>
+    <main>
+      <div class="halos"></div>
+      <img class="star" src="../assets/star.svg" alt="" />
+      <div id="message" role="status" aria-live="polite"><h1></h1><p></p></div>
+      <button id="retry" type="button"></button>
+      <p id="hint"></p>
+    </main>
+    <script src="shell.js"></script>
+  </body>
+</html>

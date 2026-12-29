@@ -103,14 +103,14 @@ export default function ConfirmDialog({
           <span
             aria-hidden="true"
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
-              isDanger ? "border-red-300/25 bg-red-500/10 text-red-300" : "border-white/15 bg-white/10 text-slate-200"
+              isDanger ? "border-red-300/25 bg-red-500/10 text-red-300" : "border-white/15 bg-white/10 text-gray-200"
             }`}
           >
             <Icon className="h-5 w-5" />
           </span>
           <div className="min-w-0">
             <h2 id={titleId} className="text-sm font-semibold text-white">{title}</h2>
-            <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-slate-400">{description}</p>
+            <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-gray-400">{description}</p>
           </div>
         </div>
         {children ? <div className="mt-4">{children}</div> : null}

@@ -1,13 +1,16 @@
 import WebSocket from 'ws';
 import http from 'http';
 import url from 'url';
+import { findActiveAccount, resolveSession } from '../modules/auth/auth.service';
+import { EnvironmentError, getEnvironmentAccess } from '../modules/environments/environments.service';
+import { appLevel } from '../modules/environments/permissions';
 
 export type WsMessage = {
   type: 'message' | 'notification' | 'typing' | 'status';
   payload: Record<string, unknown>;
 };
 
-const wsClients = new Map<string, Set<WebSocket>>();
+const wsClients = new Map<string, Map<WebSocket, { username: string; is_admin: boolean }>>();
 
 export const setupWebSocketServer = (server: http.Server) => {
   const wss = new WebSocket.Server({ noServer: true });
@@ -21,11 +24,26 @@ export const setupWebSocketServer = (server: http.Server) => {
       return;
     }
 
+    // Only authenticated members of the environment with Messages enabled may listen to its events.
+    let username: string;
+    let isAdmin: boolean;
+    try {
+      const session = resolveSession(queryUrl.searchParams.get('token') ?? undefined);
+      if (!session) throw new Error('unauthorized');
+      username = session.username.trim().toLowerCase();
+      isAdmin = session.is_admin;
+      const access = getEnvironmentAccess(session, workspaceId);
+      if (appLevel(access, 'messages') === 'none') throw new Error('disabled');
+    } catch {
+      ws.close(1008, 'Unauthorized');
+      return;
+    }
+
     // Add client to workspace group
     if (!wsClients.has(workspaceId)) {
-      wsClients.set(workspaceId, new Set());
+      wsClients.set(workspaceId, new Map());
     }
-    wsClients.get(workspaceId)?.add(ws);
+    wsClients.get(workspaceId)?.set(ws, { username, is_admin: isAdmin });
 
     console.log(`[WebSocket] Client connected to workspace '${workspaceId}'`);
 
@@ -71,13 +89,31 @@ export const setupWebSocketServer = (server: http.Server) => {
 export const broadcastMessage = (
   workspaceId: string,
   message: WsMessage,
+  recipients?: string[],
 ) => {
   const clients = wsClients.get(workspaceId);
   if (!clients) return;
 
   const data = JSON.stringify(message);
-  clients.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
+  const allowed = recipients?.map((username) => username.trim().toLowerCase());
+  clients.forEach((actor, client) => {
+    if ((!allowed || allowed.includes(actor.username)) && client.readyState === WebSocket.OPEN) {
+      try {
+        const account = findActiveAccount(actor.username);
+        if (!account) {
+          client.close(1008, 'Unauthorized');
+          return;
+        }
+        const access = getEnvironmentAccess(account, workspaceId);
+        if (appLevel(access, 'messages') === 'none') {
+          client.close(1008, 'Unauthorized');
+          return;
+        }
+      } catch (error) {
+        if (!(error instanceof EnvironmentError)) console.error('[WebSocket] Environment access check failed:', error);
+        client.close(1008, 'Unauthorized');
+        return;
+      }
       client.send(data, (error) => {
         if (error) {
           console.error('[WebSocket] Error sending message:', error);
@@ -96,12 +132,14 @@ export const broadcastNewMessage = (
     author_user_id: string;
     author_username: string;
     content: string;
+    attachments: { attachment_id: string; name: string; content_type: string; size: number }[];
     created_at: string;
     updated_at: string;
   },
+  recipients?: string[],
 ) => {
   broadcastMessage(workspaceId, {
     type: 'message',
     payload: message,
-  });
+  }, recipients);
 };

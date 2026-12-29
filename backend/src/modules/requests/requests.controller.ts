@@ -39,7 +39,11 @@ export async function handleCreateFolder(req: Request, res: Response): Promise<v
 
 export async function handleUpdateFolder(req: Request, res: Response): Promise<void> {
   const { folderId } = req.params;
-  const updated = await updateRequestFolder(folderId, req.body);
+  const { folder_name, folder_description } = req.body;
+  const updated = await updateRequestFolder(folderId, {
+    ...(folder_name !== undefined ? { folder_name } : {}),
+    ...(folder_description !== undefined ? { folder_description } : {}),
+  });
   res.json({ success: true, data: updated });
 }
 
@@ -76,7 +80,13 @@ export async function handleCreateSqlRequest(req: Request, res: Response): Promi
 
 export async function handleUpdateSqlRequest(req: Request, res: Response): Promise<void> {
   const { requestId } = req.params;
-  const updated = await updateSqlRequest(requestId, req.body);
+  const { request_name, request_description, sql_text, request_folder_id } = req.body;
+  const updated = await updateSqlRequest(requestId, {
+    ...(request_name !== undefined ? { request_name } : {}),
+    ...(request_description !== undefined ? { request_description } : {}),
+    ...(sql_text !== undefined ? { sql_text } : {}),
+    ...(request_folder_id !== undefined ? { request_folder_id } : {}),
+  });
   res.json({ success: true, data: updated });
 }
 

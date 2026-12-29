@@ -1,6 +1,7 @@
 import { apiRequest } from "./http";
 import Cookies from "js-cookie";
 import { apiUrl } from "../config/api";
+import { environmentHeaders } from "../core/environments/active";
 
 export interface ServerFileEntry {
   name: string;
@@ -9,6 +10,20 @@ export interface ServerFileEntry {
   size: number;
   modified: string;
   permissions: string;
+  /** For a symbolic link: the path it points to. */
+  linkTarget?: string;
+  remote?: RemoteFileSettings;
+}
+
+export type RemoteFileSettings = {
+  url: string;
+  refreshSeconds: number | null;
+  lastDownloadedAt: string;
+  lastError: string | null;
+};
+
+export async function acquireRemoteFile(input: { path: string; url: string; name?: string; refreshSeconds: number | null }, update = false): Promise<void> {
+  await apiRequest('/files/remote', { method: update ? 'PUT' : 'POST', body: input });
 }
 
 export interface ServerFileContent {
@@ -23,9 +38,9 @@ type DownloadResult = {
 
 function parseFileNameFromContentDisposition(contentDisposition: string | null): string | null {
   if (!contentDisposition) return null;
-  const match = /filename\*?=(?:UTF-8''|\")?([^\";]+)/i.exec(contentDisposition);
-  if (!match?.[1]) return null;
-  return decodeURIComponent(match[1].replace(/\"/g, "").trim());
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(contentDisposition)?.[1];
+  if (encoded) { try { return decodeURIComponent(encoded.trim()); } catch { /* the plain name, below */ } }
+  return /filename="((?:[^"\\]|\\.)*)"/i.exec(contentDisposition)?.[1].replace(/\\(.)/g, "$1") || /filename=([^";]+)/i.exec(contentDisposition)?.[1].trim() || null;
 }
 
 async function downloadWithAuth(path: string, options: RequestInit = {}): Promise<DownloadResult> {
@@ -34,13 +49,16 @@ async function downloadWithAuth(path: string, options: RequestInit = {}): Promis
     ...options,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...environmentHeaders(),
       ...(options.headers ?? {}),
     },
   });
 
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(text || `HTTP ${response.status}`);
+    let message = text;
+    try { message = (JSON.parse(text) as { error?: string }).error || text; } catch { /* not an answer of the API */ }
+    throw new Error(message || `HTTP ${response.status}`);
   }
 
   const blob = await response.blob();
@@ -62,9 +80,26 @@ export function triggerBlobDownload(blob: Blob, fileName: string): void {
   URL.revokeObjectURL(url);
 }
 
-export async function getServerFilesRoot(): Promise<string> {
-  const res = await apiRequest<{ root: string }>('/files/root');
-  return res.root;
+/** A server added in Sources, opened by Files at `path` (/sources/<id>). */
+export type FileSpaceSource = { id: string; name: string; protocol: "ftp" | "ftps" | "sftp"; path: string };
+
+/** What Files opens: Assets (/assets) and the FTP, FTPS and SFTP sources of the environment. Never the server itself. */
+export async function getFileSpaces(): Promise<{ assets: string; sources: FileSpaceSource[] }> {
+  const res = await apiRequest<{ assets: string; sources?: FileSpaceSource[] }>('/files/root');
+  return { assets: res.assets, sources: res.sources ?? [] };
+}
+
+/** The path of Assets, where apps save their files. */
+export async function getAssetsRoot(): Promise<string> {
+  return (await getFileSpaces()).assets;
+}
+
+/** Uploads files into a folder of Files (Assets or a source); a name already taken gets "-2". Returns the created paths. */
+export async function uploadServerFiles(folder: string, files: File[]): Promise<string[]> {
+  const form = new FormData();
+  for (const file of files) form.append('files', file, file.name);
+  const result = await apiRequest<{ paths: string[] }>(`/files/upload?${new URLSearchParams({ path: folder })}`, { method: 'POST', body: form });
+  return result.paths ?? [];
 }
 
 export async function listServerDirectory(path: string): Promise<ServerFileEntry[]> {
@@ -80,13 +115,24 @@ export async function readServerFile(path: string, maxBytes?: number): Promise<S
   return apiRequest<ServerFileContent>(`/files/read?${query}`);
 }
 
-export async function deleteServerEntry(path: string): Promise<void> {
-  const query = new URLSearchParams({ path }).toString();
+/** Writes a text file, replacing its content. */
+export async function writeServerFile(path: string, content: string): Promise<void> {
+  await apiRequest("/files/write", { method: "PUT", body: { path, content } });
+}
+
+/** `originals`: for symbolic links, also delete the files they point to. */
+export async function deleteServerEntry(path: string, options: { originals?: boolean } = {}): Promise<void> {
+  const query = new URLSearchParams({ path, ...(options.originals ? { originals: "true" } : {}) }).toString();
   await apiRequest(`/files?${query}`, { method: "DELETE" });
 }
 
-export async function deleteServerEntries(paths: string[]): Promise<void> {
-  await apiRequest("/files/batch", { method: "DELETE", body: { paths } });
+export async function deleteServerEntries(paths: string[], options: { originals?: boolean } = {}): Promise<void> {
+  await apiRequest("/files/batch", { method: "DELETE", body: { paths, ...(options.originals ? { originals: true } : {}) } });
+}
+
+/** Creates a folder (and its missing parents) at an absolute path inside a Files location. */
+export async function createServerDirectory(path: string): Promise<void> {
+  await apiRequest("/files/mkdir", { method: "POST", body: { path } });
 }
 
 export async function renameServerEntry(path: string, newName: string): Promise<void> {
@@ -124,4 +170,9 @@ export async function fetchServerFileBlob(path: string): Promise<Blob> {
   const query = new URLSearchParams({ path }).toString();
   const { blob } = await downloadWithAuth(`/files/download?${query}`);
   return blob;
+}
+
+/** Copies a file or folder next to itself ("name copy.ext") and returns the copy's path. */
+export async function duplicateServerEntry(path: string): Promise<string> {
+  return (await apiRequest<{ path: string }>("/files/duplicate", { method: "POST", body: { path } })).path;
 }

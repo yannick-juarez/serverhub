@@ -2,28 +2,44 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
-  ChevronDownIcon,
   PlusIcon,
-  MinusIcon,
   XMarkIcon,
   CalendarDaysIcon,
   MapPinIcon,
   Bars3BottomLeftIcon,
   PencilIcon,
   TrashIcon,
-  ClockIcon,
-  LinkIcon,
   AdjustmentsHorizontalIcon,
-  CheckCircleIcon,
-  ExclamationCircleIcon,
   ArrowPathIcon,
-  ListBulletIcon,
-  MagnifyingGlassIcon,
-  CheckIcon,
-  DocumentDuplicateIcon,
+  ArrowTopRightOnSquareIcon,
 } from "@heroicons/react/24/outline";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { fetchGraphEventSources, fetchGraphOutputRows, removeGraphRecord, resetGraphRecord, saveGraphRecord, type GraphEventSource } from "../../api/graphs";
+import { graphCalendar, graphCalendarKey, graphEventKey, graphRowsToEvents, isGraphEvent } from "./graph-calendars";
 import { CheckCircleIcon as CheckCircleSolidIcon } from "@heroicons/react/24/solid";
 import useDocumentTitle from "../../hooks/useDocumentTitle";
+import { useAppHeader } from "../../components/Header/appHeader";
+import TaskForm, { type TaskFields } from "../../components/planning/TaskForm";
+import { ColorOverridePicker, LocationInput, ModalActions } from "../../components/planning/fields";
+import { DAY_NAMES, PRESET_COLORS, RECURRENCE_DAYS, withMaskNames } from "../../components/planning/constants";
+import PlanningSearch from "./PlanningSearch";
+import type { SearchResult } from "./search";
+import { expandRecurringEvents } from "./recurrence";
+import { taskPlacements } from "../../components/planning/slots";
+import { toLocalDateStr } from "../../components/planning/text";
+import ShortcutKey from "../../ui/ShortcutKey";
+import SegmentedControl from "../../ui/SegmentedControl";
+import Button from "../../ui/Button";
+import Skeleton from "../../ui/Skeleton";
+import ScrollArea from "../../ui/ScrollArea";
+import { clipToDay, DAY_HEIGHT, itemBox, PX_PER_HOUR, timeToY } from "./time-grid";
+import { revealInScrollArea } from "../../ui/scrollArea";
+import { DateTitlePicker } from "../../ui/DatePicker";
+import { parseLocal } from "../../ui/dateRange";
+import type { FilePickerItem, FilePickerProps } from "../../ui/FilePicker";
+import LoadingView from "../../ui/LoadingView";
+import { app } from "./app";
+import { LuWorkflow } from "react-icons/lu";
 import {
   fetchCalendars,
   fetchEvents,
@@ -34,7 +50,6 @@ import {
   updateEvent,
   deleteEvent,
   fetchTasks,
-  createTask,
   updateTask,
   deleteTask,
   fetchMasks,
@@ -42,32 +57,34 @@ import {
   updateMask,
   deleteMask,
   fetchGhostPlacements,
-  geocodeLocation,
   type Calendar,
   type CalendarEvent,
   type Task,
-  type TaskStatus,
   type Mask,
   type MaskSlot,
   type MaskDateRange,
   type GhostPlacement,
-  type GeocodeResult,
+  fetchTags,
+  createTag,
+  updateTag,
+  deleteTag,
+  type CalendarTag,
 } from "../../api/calendar";
+import { environmentStorage } from "../../core/environments/storage";
+import { useEnvironments } from "../../core/environments/context";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-const WEEKDAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
-const MONTHS = [
-  "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
-  "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
-];
+const SHOWN_GRAPHS_KEY = "planning_shown_graphs";
+const HIDDEN_CALENDARS_KEY = "planning_hidden_calendars";
+const SHOW_SUGGESTIONS_KEY = "planning_show_suggestions";
+type GraphCalendarState = { status: "loading" | "ok" | "error"; events?: CalendarEvent[]; overridden?: Set<string>; error?: string };
 
-function toLocalDateStr(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
 
 function toLocalDatetimeStr(date: Date): string {
   const d = toLocalDateStr(date);
@@ -113,95 +130,19 @@ function formatTime(isoStr: string): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** The local day an event starts on; all-day events are stored as plain dates in UTC. */
+function eventDay(event: CalendarEvent): Date {
+  return (event.all_day ? parseLocal(event.start_at.slice(0, 10)) : null) ?? new Date(event.start_at);
+}
+
 function formatDateDisplay(isoStr: string): string {
   const d = new Date(isoStr);
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
-function zonedDateTimeToIso(date: string, time: string, timeZone: string): string {
-  const [year, month, day] = date.split("-").map(Number);
-  const [hour, minute] = time.split(":").map(Number);
-  const targetWallTime = Date.UTC(year, month - 1, day, hour, minute);
-  let instant = targetWallTime;
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-
-  for (let iteration = 0; iteration < 2; iteration += 1) {
-    const parts = Object.fromEntries(
-      formatter.formatToParts(new Date(instant))
-        .filter((part) => part.type !== "literal")
-        .map((part) => [part.type, Number(part.value)]),
-    );
-    const representedWallTime = Date.UTC(
-      parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second,
-    );
-    instant += targetWallTime - representedWallTime;
-  }
-  return new Date(instant).toISOString();
-}
-
-function timeInTimeZone(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("fr-FR", {
-    timeZone,
-    hourCycle: "h23",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(iso)).replace(" h ", ":");
-}
-
-function expandRecurringEvents(events: CalendarEvent[], rangeStart: Date, rangeEnd: Date): CalendarEvent[] {
-  const visibleStart = toLocalDateStr(rangeStart);
-  const visibleEnd = toLocalDateStr(rangeEnd);
-
-  return events.flatMap((event) => {
-    if (event.recurrence_days.length === 0 || !event.recurrence_start || !event.recurrence_end) return [event];
-
-    const startDate = event.recurrence_start > visibleStart ? event.recurrence_start : visibleStart;
-    const endDate = event.recurrence_end < visibleEnd ? event.recurrence_end : visibleEnd;
-    if (startDate > endDate) return [];
-
-    const timeZone = event.recurrence_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const durationMs = new Date(event.end_at).getTime() - new Date(event.start_at).getTime();
-    const recurrenceTime = event.all_day ? "00:00" : timeInTimeZone(event.start_at, timeZone);
-    const cursor = new Date(`${startDate}T00:00:00Z`);
-    const occurrences: CalendarEvent[] = [];
-
-    while (cursor.toISOString().slice(0, 10) <= endDate) {
-      const date = cursor.toISOString().slice(0, 10);
-      if (event.recurrence_days.includes(cursor.getUTCDay())) {
-        const occurrenceStart = event.all_day
-          ? `${date}T00:00:00.000Z`
-          : zonedDateTimeToIso(date, recurrenceTime, timeZone);
-        const occurrenceEnd = event.all_day
-          ? `${date}T23:59:59.000Z`
-          : new Date(new Date(occurrenceStart).getTime() + durationMs).toISOString();
-        occurrences.push({
-          ...event,
-          start_at: occurrenceStart,
-          end_at: occurrenceEnd,
-          occurrence_id: `${event.event_id}-${date}`,
-        });
-      }
-      cursor.setUTCDate(cursor.getUTCDate() + 1);
-    }
-
-    return occurrences;
-  });
-}
-
 type CalendarView = "day" | "week" | "month";
 
-const DAY_NAMES = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
-const MONTHS_SHORT = ["jan.", "fév.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
-const PX_PER_HOUR = 60;
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
 function getWeekDays(anchor: Date): Date[] {
@@ -214,16 +155,6 @@ function getWeekDays(anchor: Date): Date[] {
     d.setDate(mon.getDate() + i);
     return d;
   });
-}
-
-function timeToY(isoStr: string): number {
-  const d = new Date(isoStr);
-  return (d.getHours() * 60 + d.getMinutes()) / 60 * PX_PER_HOUR;
-}
-
-function durationPx(startIso: string, endIso: string): number {
-  const mins = Math.max(30, (new Date(endIso).getTime() - new Date(startIso).getTime()) / 60000);
-  return mins / 60 * PX_PER_HOUR;
 }
 
 function assignTimeColumns<T extends { start: string; end: string }>(items: T[]): Array<T & { column: number; columnCount: number }> {
@@ -287,168 +218,82 @@ function formatViewTitle(view: CalendarView, viewDate: Date): string {
   return `${MONTHS[viewDate.getMonth()]} ${viewDate.getFullYear()}`;
 }
 
-// ─── Preset colors ────────────────────────────────────────────────────────────
-
-const PRESET_COLORS = [
-  "#3b82f6", "#22c55e", "#f97316", "#ef4444",
-  "#a855f7", "#ec4899", "#14b8a6", "#eab308",
-  "#6366f1", "#64748b",
-];
-
-function ColorOverridePicker({ value, defaultColor, onChange }: {
-  value: string | null;
-  defaultColor: string;
-  onChange: (color: string | null) => void;
-}) {
-  return (
-    <div>
-      <span className="mb-1.5 block text-xs text-white/40">Couleur</span>
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Couleur">
-        <button type="button" title="Couleur du calendrier" aria-label="Couleur du calendrier" aria-pressed={value === null}
-          onClick={() => onChange(null)} style={{ backgroundColor: defaultColor }}
-          className={`flex h-6 w-6 items-center justify-center rounded border ${value === null ? "border-white ring-1 ring-white/50" : "border-white/20"}`}>
-          {value === null && <CheckIcon className="h-3.5 w-3.5 text-white drop-shadow" />}
-        </button>
-        <span className="h-4 w-px bg-white/10" />
-        {PRESET_COLORS.map((color) => (
-          <button key={color} type="button" title={color} aria-label={`Couleur ${color}`} aria-pressed={value === color}
-            onClick={() => onChange(color)} style={{ backgroundColor: color }}
-            className={`h-6 w-6 rounded border ${value === color ? "border-white ring-1 ring-white/50" : "border-white/20"}`} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
 // ─── Modal backdrop ───────────────────────────────────────────────────────────
 
-function Backdrop({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      {children}
-    </div>
-  );
-}
-
-// ─── Location autocomplete input ──────────────────────────────────────────────
-
-type LocationInputProps = {
-  value: string;
-  onChange: (value: string) => void;
-  onSelect: (result: GeocodeResult) => void;
-  placeholder?: string;
-};
-
-function LocationInput({ value, onChange, onSelect, placeholder = "Lieu (optionnel)" }: LocationInputProps) {
-  const [recentResults, setRecentResults] = useState<GeocodeResult[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem("calendar_recent_locations") ?? "[]") as unknown;
-      if (!Array.isArray(stored)) return [];
-      return stored.filter((item): item is GeocodeResult => {
-        if (!item || typeof item !== "object") return false;
-        const candidate = item as Partial<GeocodeResult>;
-        return typeof candidate.display_name === "string" && typeof candidate.lat === "number" && typeof candidate.lon === "number";
-      }).slice(0, 5);
-    } catch {
-      return [];
-    }
-  });
-  const [results, setResults] = useState<GeocodeResult[]>([]);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const normalizedQuery = value.trim().toLocaleLowerCase("fr-FR");
-  const matchingRecent = recentResults.filter((result) =>
-    !normalizedQuery || result.display_name.toLocaleLowerCase("fr-FR").includes(normalizedQuery),
-  );
-  const recentNames = new Set(matchingRecent.map((result) => result.display_name));
-  const suggestions = [
-    ...matchingRecent,
-    ...results.filter((result) => !recentNames.has(result.display_name)),
-  ];
-
-  function handleChange(v: string) {
-    onChange(v);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    if (!v.trim() || v.trim().length < 3) {
-      setResults([]);
-      const normalizedValue = v.trim().toLocaleLowerCase("fr-FR");
-      setOpen(recentResults.some((result) => !normalizedValue || result.display_name.toLocaleLowerCase("fr-FR").includes(normalizedValue)));
-      return;
-    }
-    timerRef.current = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const res = await geocodeLocation(v.trim());
-        setResults(res);
-        const normalizedValue = v.trim().toLocaleLowerCase("fr-FR");
-        const hasRecentMatch = recentResults.some((result) =>
-          result.display_name.toLocaleLowerCase("fr-FR").includes(normalizedValue),
-        );
-        setOpen(res.length > 0 || hasRecentMatch);
-      } finally {
-        setLoading(false);
-      }
-    }, 400);
-  }
-
-  function handleSelect(r: GeocodeResult) {
-    const nextRecent = [r, ...recentResults.filter((result) => result.display_name !== r.display_name)].slice(0, 5);
-    setRecentResults(nextRecent);
-    localStorage.setItem("calendar_recent_locations", JSON.stringify(nextRecent));
-    onChange(r.display_name);
-    onSelect(r);
-    setOpen(false);
-    setResults([]);
-  }
+function Backdrop({ children, onClose, busy = false }: {
+  children: React.ReactNode;
+  onClose: () => void;
+  busy?: boolean;
+}) {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const [previousFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
 
   useEffect(() => {
-    function onClickOutside(e: MouseEvent) {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    if (!modalRef.current?.contains(document.activeElement)) modalRef.current?.focus();
+    return () => previousFocus?.focus();
+  }, [previousFocus]);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      const modal = modalRef.current;
+      if (!modal) return;
+      const target = event.target instanceof Element ? event.target : null;
+
+      if (event.key === "Tab") {
+        const focusable = Array.from(modal.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex="0"]',
+        )).filter((element) => element.getClientRects().length > 0);
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first) {
+          event.preventDefault();
+          modal.focus();
+        } else if (event.shiftKey && (document.activeElement === first || document.activeElement === modal)) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === modal)) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!busy && !event.repeat) onClose();
+        return;
+      }
+
+      if (event.key === "Backspace") {
+        if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"]')) return;
+        const deleteButton = modal.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Backspace"]');
+        if (!deleteButton) return;
+        event.preventDefault();
+        if (!busy && !event.repeat && !deleteButton.disabled) deleteButton.click();
+      } else if (event.key === "Enter") {
+        if (event.shiftKey || target?.closest('textarea, select, button, a, [contenteditable]:not([contenteditable="false"])')) return;
+        const saveButton = modal.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Enter"]');
+        if (!saveButton) return;
+        event.preventDefault();
+        if (!busy && !event.repeat && !saveButton.disabled) saveButton.form?.requestSubmit(saveButton);
+      }
     }
-    document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
-  }, []);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [busy, onClose]);
 
   return (
-    <div ref={wrapRef} className="relative flex-1">
-      <div className="flex items-center gap-2">
-        <MapPinIcon className="h-4 w-4 text-white/40 shrink-0" />
-        <input
-          value={value}
-          onChange={(e) => handleChange(e.target.value)}
-          onFocus={() => suggestions.length > 0 && setOpen(true)}
-          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30"
-          placeholder={placeholder}
-          autoComplete="off"
-        />
-        {loading && <span className="text-[10px] text-white/30 shrink-0">…</span>}
-      </div>
-      {open && suggestions.length > 0 && (
-        <div className="absolute left-7 right-0 top-full mt-1 z-50 bg-neutral-900 border border-white/10 rounded-lg shadow-xl overflow-hidden">
-          {suggestions.map((r) => {
-            const isRecent = recentResults.some((recent) => recent.display_name === r.display_name);
-            return (
-            <button
-              key={`${r.display_name}-${r.lat}-${r.lon}`}
-              type="button"
-              onClick={() => handleSelect(r)}
-              className="flex w-full items-center gap-2 border-b border-white/5 px-3 py-2 text-left text-xs text-white/70 transition-colors last:border-0 hover:bg-white/5 hover:text-white"
-            >
-              {isRecent && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-white/30" />}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{r.display_name}</span>
-                <span className="text-[10px] text-white/30">{r.lat.toFixed(4)}, {r.lon.toFixed(4)}</span>
-              </span>
-            </button>
-            );
-          })}
-        </div>
-      )}
+    <div
+      ref={modalRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Planning form"
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+      onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
+    >
+      {children}
     </div>
   );
 }
@@ -456,13 +301,14 @@ function LocationInput({ value, onChange, onSelect, placeholder = "Lieu (optionn
 // ─── Calendar form modal ──────────────────────────────────────────────────────
 
 type CalendarFormProps = {
-  initial?: Calendar;
+  initial?: Pick<Calendar, "name" | "color"> & { description?: string | null };
+  kind?: "calendar" | "tag";
   onSave: (name: string, color: string, description: string) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
 };
 
-function CalendarFormModal({ initial, onSave, onDelete, onClose }: CalendarFormProps) {
+function CalendarFormModal({ initial, kind = "calendar", onSave, onDelete, onClose }: CalendarFormProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState(initial?.color ?? PRESET_COLORS[0]);
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -471,62 +317,67 @@ function CalendarFormModal({ initial, onSave, onDelete, onClose }: CalendarFormP
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim()) { setError("Un nom est requis."); return; }
+    if (saving) return;
+    if (!name.trim()) { setError("A name is required."); return; }
     setSaving(true);
     try {
       await onSave(name.trim(), color, description.trim());
       onClose();
-    } catch {
-      setError("Erreur lors de la sauvegarde.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Failed to save.");
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDelete() {
-    if (!onDelete) return;
+    if (!onDelete || saving) return;
     setSaving(true);
     try {
       await onDelete();
       onClose();
-    } catch {
-      setError("Erreur lors de la suppression.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Failed to delete.");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <Backdrop onClose={onClose}>
-      <div className="bg-black/30 backdrop-blur-sm border border-white/10 rounded-xl shadow-2xl w-full max-w-sm p-5">
+    <Backdrop onClose={onClose} busy={saving}>
+      <div className="bg-black border border-white/10 rounded-xl shadow-2xl w-full max-w-sm p-5">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-white font-semibold text-sm">
-            {initial ? "Modifier le calendrier" : "Nouveau calendrier"}
+            {initial ? `Edit ${kind}` : `New ${kind}`}
           </h2>
-          <button onClick={onClose} className="text-white/40 hover:text-white transition-colors">
+          <button onClick={onClose} disabled={saving} aria-label="Close" title="Close — Escape" aria-keyshortcuts="Escape"
+            className="text-white/40 hover:text-white transition-colors disabled:opacity-50">
             <XMarkIcon className="h-4 w-4" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs text-white/50 mb-1">Nom</label>
+            <label htmlFor="planning-item-name" className="block text-xs text-white/50 mb-1">Name</label>
             <input
+              id="planning-item-name"
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30"
-              placeholder="Personnel, Travail…"
+              placeholder={kind === "tag" ? "Tag name" : "Personal, Work…"}
             />
           </div>
 
           <div>
-            <label className="block text-xs text-white/50 mb-2">Couleur</label>
+            <label className="block text-xs text-white/50 mb-2">Color</label>
             <div className="flex flex-wrap gap-2">
               {PRESET_COLORS.map((c) => (
                 <button
                   key={c}
                   type="button"
+                  aria-label={`Color ${c}`}
+                  aria-pressed={color === c}
                   onClick={() => setColor(c)}
                   className="h-6 w-6 rounded-full border-2 transition-all"
                   style={{
@@ -538,46 +389,23 @@ function CalendarFormModal({ initial, onSave, onDelete, onClose }: CalendarFormP
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs text-white/50 mb-1">Description (optionnel)</label>
+          {kind === "calendar" && <div>
+            <label className="block text-xs text-white/50 mb-1">Description (optional)</label>
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30"
               placeholder="Description…"
             />
-          </div>
+          </div>}
+
+          {kind === "tag" && initial && (
+            <p className="text-xs text-white/40">Deleting this tag removes it from events, without deleting the events.</p>
+          )}
 
           {error && <p className="text-xs text-red-400">{error}</p>}
 
-          <div className="flex items-center justify-between pt-1">
-            {onDelete ? (
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={saving}
-                className="text-xs text-red-400 hover:text-red-300 transition-colors"
-              >
-                Supprimer
-              </button>
-            ) : <span />}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white hover:bg-white/90 text-neutral-900 font-medium transition-all disabled:opacity-50"
-              >
-                {saving ? "…" : "Enregistrer"}
-              </button>
-            </div>
-          </div>
+          <ModalActions onClose={onClose} onDelete={onDelete ? handleDelete : undefined} saving={saving} />
         </form>
       </div>
     </Backdrop>
@@ -590,9 +418,11 @@ type EventFormProps = {
   initial?: CalendarEvent;
   defaultDate?: Date;
   calendars: Calendar[];
+  tags: CalendarTag[];
   defaultCalendarId?: string;
   onSave: (data: {
     calendar_id: string;
+    tag_ids: string[];
     color: string | null;
     title: string;
     description: string;
@@ -610,16 +440,20 @@ type EventFormProps = {
   }) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
+  /** An event of an editable live graph calendar: tags, recurrence and the overlap setting do not apply there. */
+  live?: boolean;
 };
 
 function EventFormModal({
   initial,
   defaultDate,
   calendars,
+  tags,
   defaultCalendarId,
   onSave,
   onDelete,
   onClose,
+  live = false,
 }: EventFormProps) {
   const base = defaultDate ?? new Date();
   const baseDate = toLocalDateStr(base);
@@ -631,6 +465,7 @@ function EventFormModal({
     initial?.calendar_id ?? defaultCalendarId ?? calendars[0]?.calendar_id ?? ""
   );
   const [eventColor, setEventColor] = useState<string | null>(initial?.color ?? null);
+  const [tagIds, setTagIds] = useState<string[]>(initial?.tag_ids ?? []);
   const [allDay, setAllDay] = useState(initial?.all_day ?? false);
   const [allowsOverlap, setAllowsOverlap] = useState(initial?.allows_overlap ?? false);
   const [startAt, setStartAt] = useState(
@@ -716,10 +551,11 @@ function EventFormModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim()) { setError("Un titre est requis."); return; }
-    if (!calendarId) { setError("Sélectionnez un calendrier."); return; }
-    if (recurrenceEnabled && recurrenceDays.length === 0) { setError("Sélectionnez au moins un jour de récurrence."); return; }
-    if (recurrenceEnabled && recurrenceEnd < recurrenceStart) { setError("La fin de la récurrence doit suivre son début."); return; }
+    if (saving) return;
+    if (!title.trim()) { setError("A title is required."); return; }
+    if (!calendarId) { setError("Select a calendar."); return; }
+    if (recurrenceEnabled && recurrenceDays.length === 0) { setError("Select at least one recurrence day."); return; }
+    if (recurrenceEnabled && recurrenceEnd < recurrenceStart) { setError("The recurrence end must be on or after its start."); return; }
     setSaving(true);
     try {
       const effectiveEnd = durationMode && !allDay ? computedEndAt() : endAt;
@@ -728,6 +564,7 @@ function EventFormModal({
       const end = allDay ? `${startAt.slice(0, 10)}T23:59:59.000Z` : new Date(effectiveEnd).toISOString();
       await onSave({
         calendar_id: calendarId,
+        tag_ids: tagIds,
         color: eventColor,
         title: title.trim(),
         description: description.trim(),
@@ -745,33 +582,37 @@ function EventFormModal({
       });
       onClose();
     } catch {
-      setError("Erreur lors de la sauvegarde.");
+      setError("Failed to save.");
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDelete() {
-    if (!onDelete) return;
+    if (!onDelete || saving) return;
     setSaving(true);
     try {
       await onDelete();
       onClose();
     } catch {
-      setError("Erreur lors de la suppression.");
+      setError("Failed to delete.");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <Backdrop onClose={onClose}>
-      <div className="bg-black/30 backdrop-blur-sm border border-white/10 rounded-xl shadow-2xl w-full max-w-md p-5 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
+    <aside aria-label={initial ? "Edit event" : "New event"}
+      onKeyDown={(event) => { if (event.key === "Escape" && !saving) { event.stopPropagation(); onClose(); } }}
+      className="absolute inset-y-0 right-0 z-20 flex w-[90%] max-w-md flex-col border-l border-white/10 bg-zinc-950 shadow-2xl lg:static lg:z-auto lg:w-[420px] lg:max-w-none lg:shadow-none">
+      <ScrollArea label={initial ? "Edit event form" : "New event form"}
+        className="min-h-0 flex-1" contentClassName="p-5">
+        <div className="mb-4 flex items-center justify-between">
           <h2 className="text-white font-semibold text-sm">
-            {initial ? "Modifier l'événement" : "Nouvel événement"}
+            {initial ? "Edit event" : "New event"}
           </h2>
-          <button onClick={onClose} className="text-white/40 hover:text-white transition-colors">
+          <button onClick={onClose} disabled={saving} aria-label="Close" title="Close — Escape" aria-keyshortcuts="Escape"
+            className="text-white/40 hover:text-white transition-colors disabled:opacity-50">
             <XMarkIcon className="h-4 w-4" />
           </button>
         </div>
@@ -783,7 +624,7 @@ function EventFormModal({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-sky-500/60"
-            placeholder="Titre de l'événement"
+            placeholder="Event title"
           />
 
           {/* Calendar selector */}
@@ -808,6 +649,26 @@ function EventFormModal({
             onChange={setEventColor}
           />
 
+          {!live && <fieldset>
+            <legend className="mb-1.5 text-xs text-white/50">Tags</legend>
+            {tags.length === 0 ? (
+              <p className="text-xs text-white/30">Create tags from the Tags sidebar tab.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {tags.map((tag) => (
+                  <label key={tag.tag_id} className="flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 px-2 py-1 text-xs text-white/70">
+                    <input type="checkbox" checked={tagIds.includes(tag.tag_id)}
+                      onChange={(event) => setTagIds((previous) => event.target.checked
+                        ? [...previous, tag.tag_id] : previous.filter((id) => id !== tag.tag_id))}
+                      className="accent-white" />
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: tag.color }} />
+                    <span className="truncate">{tag.name}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </fieldset>}
+
           {/* All day toggle */}
           <label className="flex items-center gap-2 cursor-pointer select-none">
             <div
@@ -816,27 +677,27 @@ function EventFormModal({
             >
               <div className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${allDay ? "translate-x-4" : "translate-x-0.5"}`} />
             </div>
-            <span className="text-xs text-white/60">Journée entière</span>
+            <span className="text-xs text-white/60">All day</span>
           </label>
 
-          <label className="flex items-center gap-2 cursor-pointer select-none">
+          {!live && <label className="flex items-center gap-2 cursor-pointer select-none">
             <input type="checkbox" checked={allowsOverlap} onChange={(event) => setAllowsOverlap(event.target.checked)}
               className="h-3.5 w-3.5 accent-white" />
-            <span className="text-xs text-white/60">Créneau non bloquant</span>
-          </label>
+            <span className="text-xs text-white/60">Non-blocking time slot</span>
+          </label>}
 
           {/* Date/time + duration toggle */}
           {!allDay && (
             <div className="flex items-center justify-between mb-1">
-              <span className="text-xs text-white/40">Horaires</span>
+              <span className="text-xs text-white/40">Timing</span>
               <div className="flex items-center gap-1 border border-white/10 rounded overflow-hidden text-[10px]">
                 <button type="button" onClick={() => setDurationMode(false)}
                   className={`px-2 py-0.5 transition-colors ${!durationMode ? "bg-white/10 text-white" : "text-white/30 hover:text-white/60"}`}>
-                  Date de fin
+                  End date
                 </button>
                 <button type="button" onClick={() => setDurationMode(true)}
                   className={`px-2 py-0.5 transition-colors ${durationMode ? "bg-white/10 text-white" : "text-white/30 hover:text-white/60"}`}>
-                  Durée
+                  Duration
                 </button>
               </div>
             </div>
@@ -844,7 +705,7 @@ function EventFormModal({
 
           <div className={`grid gap-2 ${allDay ? "grid-cols-1" : "grid-cols-2"}`}>
             <div>
-              <label className="block text-xs text-white/40 mb-1">Début</label>
+              <label className="block text-xs text-white/40 mb-1">Start</label>
               <input
                 type={allDay ? "date" : "datetime-local"}
                 value={startAt}
@@ -854,18 +715,18 @@ function EventFormModal({
             </div>
             {!allDay && durationMode ? (
               <div>
-                <label className="block text-xs text-white/40 mb-1">Durée (min)</label>
+                <label className="block text-xs text-white/40 mb-1">Duration (min)</label>
                 <input
                   type="number" min="5" step="5"
                   value={durationMin}
                   onChange={(e) => handleDurationChange(e.target.value)}
                   className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none [color-scheme:dark]"
                 />
-                <p className="text-[10px] text-white/25 mt-0.5">→ fin {computedEndAt().slice(11, 16)}</p>
+                <p className="text-[10px] text-white/25 mt-0.5">→ ends {computedEndAt().slice(11, 16)}</p>
               </div>
             ) : (
               <div>
-                <label className="block text-xs text-white/40 mb-1">Fin</label>
+                <label className="block text-xs text-white/40 mb-1">End</label>
                 <input
                   type={allDay ? "date" : "datetime-local"}
                   value={endAt}
@@ -876,16 +737,16 @@ function EventFormModal({
             )}
           </div>
 
-          <div className="border-t border-white/10 pt-3 space-y-3">
+          {!live && <div className="border-t border-white/10 pt-3 space-y-3">
             <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
               <input type="checkbox" checked={recurrenceEnabled} onChange={(event) => setRecurrenceEnabled(event.target.checked)}
                 className="h-3.5 w-3.5 accent-white" />
-              Répéter cet événement
+              Repeat this event
             </label>
             {recurrenceEnabled && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="grid grid-cols-7 gap-1" role="group" aria-label="Jours de récurrence">
+                  <div className="grid grid-cols-7 gap-1" role="group" aria-label="Recurrence days">
                     {RECURRENCE_DAYS.map(({ label, day }) => {
                       const selected = recurrenceDays.includes(day);
                       return (
@@ -899,24 +760,24 @@ function EventFormModal({
                   </div>
                   <button type="button" onClick={() => setRecurrenceDays([1, 2, 3, 4, 5])}
                     className="text-xs text-white/60 hover:text-white transition-colors">
-                    Semaine
+                    Week
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-xs text-white/40 mb-1">Du</label>
+                    <label className="block text-xs text-white/40 mb-1">From</label>
                     <input type="date" required value={recurrenceStart} onChange={(event) => setRecurrenceStart(event.target.value)}
                       className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none [color-scheme:dark]" />
                   </div>
                   <div>
-                    <label className="block text-xs text-white/40 mb-1">Au</label>
+                    <label className="block text-xs text-white/40 mb-1">To</label>
                     <input type="date" required min={recurrenceStart} value={recurrenceEnd} onChange={(event) => setRecurrenceEnd(event.target.value)}
                       className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none [color-scheme:dark]" />
                   </div>
                 </div>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* Location */}
           <div className="flex items-start gap-0">
@@ -942,43 +803,16 @@ function EventFormModal({
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
               className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30 resize-none"
-              placeholder="Description (optionnel)"
+              placeholder="Description (optional)"
             />
           </div>
 
           {error && <p className="text-xs text-red-400">{error}</p>}
 
-          <div className="flex items-center justify-between pt-1">
-            {onDelete ? (
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={saving}
-                className="text-xs text-red-400 hover:text-red-300 transition-colors"
-              >
-                Supprimer
-              </button>
-            ) : <span />}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white hover:bg-white/90 text-neutral-900 font-medium transition-all disabled:opacity-50"
-              >
-                {saving ? "…" : "Enregistrer"}
-              </button>
-            </div>
-          </div>
+          <ModalActions onClose={onClose} onDelete={onDelete ? handleDelete : undefined} saving={saving} />
         </form>
-      </div>
-    </Backdrop>
+      </ScrollArea>
+    </aside>
   );
 }
 
@@ -1061,14 +895,23 @@ function MiniMap({ lat, lon }: { lat: number; lon: number }) {
 
 type EventDetailProps = {
   event: CalendarEvent;
+  tags: CalendarTag[];
   calendar: Calendar | undefined;
   anchorRef: React.RefObject<HTMLElement | null>;
   onEdit: () => void;
   onDelete: () => Promise<void>;
   onClose: () => void;
+  /** Set for events computed by a graph: a link to the graph. */
+  onOpenGraph?: () => void;
+  /** The event was generated from a task: opens its card. */
+  onOpenCard?: () => void;
+  /** A read-only graph event: no edit or delete. */
+  readOnly?: boolean;
+  /** Set for a graph event edited locally: drops those edits. */
+  onRevert?: () => void;
 };
 
-function EventDetail({ event, calendar, anchorRef, onEdit, onDelete, onClose }: EventDetailProps) {
+function EventDetail({ event, tags, calendar, anchorRef, onEdit, onDelete, onClose, onOpenGraph, onOpenCard, readOnly = false, onRevert }: EventDetailProps) {
   const popRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ top: 0, left: 0 });
 
@@ -1117,12 +960,32 @@ function EventDetail({ event, calendar, anchorRef, onEdit, onDelete, onClose }: 
           <span className="text-white font-medium text-sm truncate">{event.title}</span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <button onClick={onEdit} className="text-white/40 hover:text-white transition-colors p-0.5">
-            <PencilIcon className="h-3.5 w-3.5" />
-          </button>
-          <button onClick={() => { void onDelete(); }} className="text-white/40 hover:text-red-400 transition-colors p-0.5">
-            <TrashIcon className="h-3.5 w-3.5" />
-          </button>
+          {onRevert && (
+            <button type="button" onClick={onRevert} aria-label="Revert to graph" title="Drops your local changes and shows this event as the graph produces it"
+              className="text-white/40 hover:text-white transition-colors p-0.5">
+              <ArrowPathIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onOpenGraph && (
+            <button type="button" onClick={onOpenGraph} aria-label="Open in Graph" title="Computed live by a graph: open it"
+              className="text-white/40 hover:text-white transition-colors p-0.5">
+              <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onOpenCard && (
+            <button type="button" onClick={onOpenCard} aria-label="Open in Tasks" title="Generated from a task: open it"
+              className="text-white/40 hover:text-white transition-colors p-0.5">
+              <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {!readOnly && (<>
+            <button onClick={onEdit} className="text-white/40 hover:text-white transition-colors p-0.5">
+              <PencilIcon className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => { void onDelete(); }} className="text-white/40 hover:text-red-400 transition-colors p-0.5">
+              <TrashIcon className="h-3.5 w-3.5" />
+            </button>
+          </>)}
           <button onClick={onClose} className="text-white/40 hover:text-white transition-colors p-0.5">
             <XMarkIcon className="h-3.5 w-3.5" />
           </button>
@@ -1130,6 +993,14 @@ function EventDetail({ event, calendar, anchorRef, onEdit, onDelete, onClose }: 
       </div>
 
       <div className="space-y-1.5 text-xs text-white/60">
+        <div className="flex flex-wrap gap-1">
+          {tags.filter((tag) => event.tag_ids.includes(tag.tag_id)).map((tag) => (
+            <span key={tag.tag_id} className="flex max-w-full items-center gap-1 rounded border border-white/10 px-1.5 py-0.5">
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: tag.color }} />
+              <span className="truncate">{tag.name}</span>
+            </span>
+          ))}
+        </div>
         <div className="flex items-center gap-1.5">
           <CalendarDaysIcon className="h-3.5 w-3.5 shrink-0" />
           <span>{dateStr}</span>
@@ -1141,6 +1012,8 @@ function EventDetail({ event, calendar, anchorRef, onEdit, onDelete, onClose }: 
               style={{ backgroundColor: calendar.color }}
             />
             <span>{calendar.name}</span>
+            {readOnly && <span className="text-white/35">· read-only</span>}
+            {onRevert && <span className="text-white/35">· edited locally</span>}
           </div>
         )}
         {event.location && (
@@ -1163,7 +1036,7 @@ function EventDetail({ event, calendar, anchorRef, onEdit, onDelete, onClose }: 
         {event.allows_overlap && (
           <div className="flex items-center gap-1.5 text-white/45">
             <span className="h-2 w-2 rounded-full border border-dashed border-white/60" />
-            <span>Non bloquant</span>
+            <span>Non-blocking</span>
           </div>
         )}
       </div>
@@ -1171,7 +1044,7 @@ function EventDetail({ event, calendar, anchorRef, onEdit, onDelete, onClose }: 
   );
 }
 
-// ─── Time grid view (Jour / Semaine) ─────────────────────────────────────────
+// ─── Time grid view (Day / Week) ────────────────────────────────────────────
 
 type TimeGridProps = {
   days: Date[];
@@ -1195,16 +1068,11 @@ type TimeGridWithGhostsProps = TimeGridProps & {
 };
 
 function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onClickSlot, onClickEvent, onEditEvent, ghosts, tasks, completedTasks, onClickTask, allEvents }: TimeGridWithGhostsProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const totalH = 24 * PX_PER_HOUR;
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      const now = new Date();
-      const y = (now.getHours() * 60 + now.getMinutes()) / 60 * PX_PER_HOUR;
-      scrollRef.current.scrollTop = Math.max(0, y - 200);
-    }
-  }, []);
+  const [initialScrollTop] = useState(() => {
+    const now = new Date();
+    const y = (now.getHours() * 60 + now.getMinutes()) / 60 * PX_PER_HOUR;
+    return Math.max(0, y - 200);
+  });
 
   function eventsForDay(day: Date): CalendarEvent[] {
     const dayStart = new Date(day.getFullYear(), day.getMonth(), day.getDate());
@@ -1286,8 +1154,8 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
 
       {/* All-day events band */}
       {days.some((d) => eventsForDay(d).some((e) => e.all_day)) && (
-        <div className="flex border-b border-white/5 shrink-0">
-          <div className="w-14 shrink-0 flex items-center justify-end pr-2">
+        <ScrollArea label="All-day events" className="max-h-28 shrink-0 border-b border-white/5" contentClassName="flex">
+          <div className="w-14 shrink-0 flex items-start justify-end pt-1 pr-2">
             <span className="text-[10px] text-white/20">tout-j.</span>
           </div>
           {days.map((day, i) => {
@@ -1298,7 +1166,7 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
                   const cal = calendarMap[ev.calendar_id];
                   const color = ev.color ?? cal?.color ?? "#64748b";
                   return (
-                    <button key={ev.occurrence_id ?? ev.event_id}
+                    <button key={ev.occurrence_id ?? ev.event_id} data-event-key={ev.occurrence_id ?? ev.event_id}
                       onClick={(e) => { e.stopPropagation(); onClickEvent(ev, e.currentTarget as HTMLElement); }}
                       onDoubleClick={(event) => { event.stopPropagation(); onEditEvent(ev); }}
                       className="w-full text-left px-1 rounded text-[10px] leading-5 truncate font-medium"
@@ -1310,13 +1178,14 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
               </div>
             );
           })}
-        </div>
+        </ScrollArea>
       )}
 
       {/* Scrollable time grid */}
-      <div ref={scrollRef} className="flex flex-1 overflow-y-auto overflow-x-hidden">
+      <ScrollArea label="Calendar time grid" className="flex-1 overflow-x-hidden"
+        contentClassName="flex" initialScrollTop={initialScrollTop}>
         {/* Hour gutter */}
-        <div className="w-14 shrink-0 relative" style={{ height: totalH }}>
+        <div className="w-14 shrink-0 relative" style={{ height: DAY_HEIGHT }}>
           {HOURS.map((h) => (
             <div key={h} className="absolute left-0 right-0 flex items-start justify-end pr-2"
               style={{ top: h * PX_PER_HOUR, height: PX_PER_HOUR }}>
@@ -1332,15 +1201,15 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
           const dayCompletedTasks = completedTasksForDay(day);
           const dayDeadlines = deadlinesForDay(day);
           const isNowDay = day.toDateString() === nowStr;
-          const timedItems = assignTimeColumns([
+          const timedItems = assignTimeColumns(clipToDay([
             ...dayEvs.map((event) => ({ kind: "event" as const, start: event.start_at, end: event.end_at, event })),
             ...dayGhosts.map((ghost) => ({ kind: "ghost" as const, start: ghost.suggested_start, end: ghost.suggested_end, ghost })),
             ...dayCompletedTasks.map((task) => ({ kind: "completed" as const, start: task.started_at!, end: task.completed_at!, task })),
-          ]);
+          ], day));
 
           return (
             <div key={colIdx} className="flex-1 border-l border-white/5 relative cursor-pointer"
-              style={{ height: totalH }}
+              style={{ height: DAY_HEIGHT }}
               onClick={(e) => { if (e.target === e.currentTarget) onClickSlot(day); }}
             >
               {/* Hour lines */}
@@ -1372,8 +1241,7 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
               })}
 
               {timedItems.map((item) => {
-                const top = timeToY(item.start);
-                const height = durationPx(item.start, item.end);
+                const { top, height } = itemBox(item);
                 const horizontalStyle = {
                   left: `calc(${item.column * 100 / item.columnCount}% + 2px)`,
                   width: `calc(${100 / item.columnCount}% - 4px)`,
@@ -1387,13 +1255,13 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
                       onClick={(event) => { event.stopPropagation(); onClickTask(task); }}
                       onDoubleClick={(event) => { event.stopPropagation(); onClickTask(task); }}
                       className="absolute z-[15] overflow-hidden rounded border px-1.5 py-0.5 text-left text-[11px] hover:opacity-90"
-                      style={{ ...horizontalStyle, top, height: Math.max(height, 20), color, borderColor: color, backgroundColor: color + "33" }}
-                      title={`Terminée · ${formatTime(item.start)}–${formatTime(item.end)}`}>
+                      style={{ ...horizontalStyle, top, height, color, borderColor: color, backgroundColor: color + "33" }}
+                      title={`Completed · ${formatTime(item.from)}–${formatTime(item.to)}`}>
                       <span className="flex items-center gap-1 font-medium leading-tight">
                         <CheckCircleSolidIcon className="h-3 w-3 shrink-0 text-green-400" />
                         <span className="truncate">{task.title}</span>
                       </span>
-                      {height > 30 && <span className="block text-[10px] leading-tight opacity-70">{formatTime(item.start)} – {formatTime(item.end)}</span>}
+                      {height > 30 && <span className="block text-[10px] leading-tight opacity-70">{formatTime(item.from)} – {formatTime(item.to)}</span>}
                     </button>
                   );
                 }
@@ -1406,13 +1274,13 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
                     <button key={`${ghost.task_id}-${ghost.suggested_start}`} type="button"
                       onDoubleClick={(event) => { event.stopPropagation(); onClickTask(ghost.task); }}
                       className={`absolute z-5 overflow-hidden rounded border px-1.5 py-0.5 text-left text-[11px] ${inProgress ? "" : "border-dashed"}`}
-                      style={{ ...horizontalStyle, top, height: Math.max(height, 20), backgroundColor: color + (inProgress ? "33" : "14"), color, borderColor: color + "80" }}
-                      title={`${inProgress ? "En cours" : "Suggestion"}: ${ghost.task.title}`}>
+                      style={{ ...horizontalStyle, top, height, backgroundColor: color + (inProgress ? "33" : "14"), color, borderColor: color + "80" }}
+                      title={`${inProgress ? "In progress" : "Suggestion"}: ${ghost.task.title}`}>
                       <span className="flex items-center gap-1 truncate font-medium leading-tight opacity-70">
                         {inProgress && <ArrowPathIcon className="h-3 w-3 shrink-0" />}
                         <span className="truncate">{inProgress ? ghost.task.title : `~${ghost.task.title}`}</span>
                       </span>
-                      {height > 30 && <span className="block text-[10px] leading-tight opacity-50">{formatTime(item.start)} – {formatTime(item.end)}</span>}
+                      {height > 30 && <span className="block text-[10px] leading-tight opacity-50">{formatTime(item.from)} – {formatTime(item.to)}</span>}
                     </button>
                   );
                 }
@@ -1421,717 +1289,21 @@ function TimeGridViewWithGhosts({ days, visibleEvents, calendarMap, today, onCli
                 const calendar = calendarMap[event.calendar_id];
                 const color = event.color ?? calendar?.color ?? "#64748b";
                 return (
-                  <button key={event.occurrence_id ?? event.event_id}
+                  <button key={event.occurrence_id ?? event.event_id} data-event-key={event.occurrence_id ?? event.event_id}
                     onClick={(clickEvent) => { clickEvent.stopPropagation(); onClickEvent(event, clickEvent.currentTarget as HTMLElement); }}
                     onDoubleClick={(clickEvent) => { clickEvent.stopPropagation(); onEditEvent(event); }}
                     className="absolute z-10 overflow-hidden rounded px-1.5 py-0.5 text-left text-[11px] transition-opacity hover:opacity-90"
-                    style={{ ...horizontalStyle, top, height: Math.max(height, 20), backgroundColor: color + "44", color, borderLeft: `3px ${event.allows_overlap ? "dashed" : "solid"} ${color}` }}>
+                    style={{ ...horizontalStyle, top, height, backgroundColor: color + "44", color, borderLeft: `3px ${event.allows_overlap ? "dashed" : "solid"} ${color}` }}>
                     <span className="block truncate font-medium leading-tight">{event.title}</span>
-                    {height > 30 && <span className="block text-[10px] leading-tight opacity-70">{formatTime(item.start)} – {formatTime(item.end)}</span>}
+                    {height > 30 && <span className="block text-[10px] leading-tight opacity-70">{formatTime(item.from)} – {formatTime(item.to)}</span>}
                   </button>
                 );
               })}
             </div>
           );
         })}
-      </div>
+      </ScrollArea>
     </div>
-  );
-}
-
-// ─── LinkedDateInput ──────────────────────────────────────────────────────────
-// Smart date/event input: type an event title → suggest matching events,
-// type a date/number → suggest a hard date. On select, calls onSelect with
-// a resolved ISO string and an optional linked event id.
-
-type LinkedDateSuggestion =
-  | { kind: "event"; event: CalendarEvent }
-  | { kind: "date"; iso: string; label: string };
-
-type LinkedDateInputProps = {
-  label: string;
-  value: string;           // display string shown in the input
-  linkedEventId: string | null;
-  events: CalendarEvent[];
-  onChange: (display: string) => void;
-  onSelect: (iso: string, eventId: string | null) => void;
-  onClear: () => void;
-};
-
-function LinkedDateInput({ label, value, linkedEventId, events, onChange, onSelect, onClear }: LinkedDateInputProps) {
-  const [open, setOpen] = useState(false);
-  const [suggestions, setSuggestions] = useState<LinkedDateSuggestion[]>([]);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    function onClickOutside(e: MouseEvent) {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    }
-    document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
-  }, []);
-
-  function compute(q: string) {
-    if (!q.trim()) { setSuggestions([]); setOpen(false); return; }
-    const results: LinkedDateSuggestion[] = [];
-    // Date suggestions: if input looks like a date fragment
-    const dateMatch = q.match(/(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?/);
-    if (dateMatch) {
-      const [, d, m, y] = dateMatch;
-      const year = y ? (y.length === 2 ? 2000 + parseInt(y) : parseInt(y)) : new Date().getFullYear();
-      const candidate = new Date(year, parseInt(m) - 1, parseInt(d), 0, 0, 0);
-      if (!isNaN(candidate.getTime())) {
-        results.push({ kind: "date", iso: candidate.toISOString(), label: candidate.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) });
-      }
-    }
-    // Event suggestions: fuzzy match on title
-    const lower = q.toLowerCase();
-    events
-      .filter((ev) => ev.title.toLowerCase().includes(lower))
-      .sort((a, b) => a.start_at.localeCompare(b.start_at))
-      .slice(0, 6)
-      .forEach((ev) => results.push({ kind: "event", event: ev }));
-    setSuggestions(results);
-    setOpen(results.length > 0);
-  }
-
-  function handleChange(v: string) {
-    onChange(v);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => compute(v), 200);
-  }
-
-  function pick(s: LinkedDateSuggestion) {
-    if (s.kind === "event") {
-      onChange(`📅 ${s.event.title}`);
-      onSelect(s.event.start_at, s.event.event_id);
-    } else {
-      onChange(s.label);
-      onSelect(s.iso, null);
-    }
-    setOpen(false);
-    setSuggestions([]);
-  }
-
-  const linkedEvent = linkedEventId ? events.find((e) => e.event_id === linkedEventId) : null;
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <label className="block text-xs text-white/40 mb-1">{label}</label>
-      <div className="flex items-center gap-1">
-        <input
-          value={value}
-          onChange={(e) => handleChange(e.target.value)}
-          onFocus={() => suggestions.length > 0 && setOpen(true)}
-          placeholder="Nom d'un event ou date (ex: 31/08)"
-          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white placeholder:text-white/25 focus:outline-none focus:border-white/30 [color-scheme:dark]"
-          autoComplete="off"
-        />
-        {(value || linkedEventId) && (
-          <button type="button" onClick={() => { onClear(); onChange(""); setSuggestions([]); setOpen(false); }}
-            className="text-white/30 hover:text-white/70 transition-colors shrink-0">
-            <XMarkIcon className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-      {linkedEvent && (
-        <p className="text-[10px] text-purple-300/70 mt-0.5">
-          → {linkedEvent.title} · {new Date(linkedEvent.start_at).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })}
-        </p>
-      )}
-      {open && suggestions.length > 0 && (
-        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-neutral-900 border border-white/10 rounded-lg shadow-xl overflow-hidden">
-          {suggestions.map((s, i) => (
-            <button key={i} type="button" onClick={() => pick(s)}
-              className="w-full text-left px-3 py-2 text-xs hover:bg-white/5 border-b border-white/5 last:border-0 transition-colors">
-              {s.kind === "event" ? (
-                <span className="flex items-center gap-2">
-                  <span className="text-purple-300">📅</span>
-                  <span className="text-white/80 truncate flex-1">{s.event.title}</span>
-                  <span className="text-white/30 shrink-0 text-[10px]">
-                    {new Date(s.event.start_at).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" })}
-                  </span>
-                </span>
-              ) : (
-                <span className="flex items-center gap-2">
-                  <span className="text-blue-300">📆</span>
-                  <span className="text-white/80">{s.label}</span>
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Task form modal ──────────────────────────────────────────────────────────
-
-const STATUS_LABELS: Record<TaskStatus, string> = {
-  todo: "À faire",
-  in_progress: "En cours",
-  done: "Terminé",
-  failed: "Échoué",
-};
-
-const STATUS_COLORS: Record<TaskStatus, string> = {
-  todo: "text-white/50",
-  in_progress: "text-blue-400",
-  done: "text-green-400",
-  failed: "text-red-400",
-};
-
-const RECURRENCE_DAYS = [
-  { label: "L", day: 1 },
-  { label: "M", day: 2 },
-  { label: "M", day: 3 },
-  { label: "J", day: 4 },
-  { label: "V", day: 5 },
-  { label: "S", day: 6 },
-  { label: "D", day: 0 },
-];
-
-type MaskPickerProps = {
-  masks: Mask[];
-  value: string;
-  onChange: (maskId: string) => void;
-};
-
-function MaskPicker({ masks, value, onChange }: MaskPickerProps) {
-  const selectedMask = masks.find((mask) => mask.mask_id === value);
-  const selectedLabel = selectedMask?.name ?? "";
-  const [query, setQuery] = useState(selectedLabel);
-  const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  const normalizedQuery = query.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const filteredMasks = masks.filter((mask) =>
-    mask.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().includes(normalizedQuery),
-  );
-  const showNoneOption = !normalizedQuery || "aucun libre".includes(normalizedQuery);
-  const options: (Mask | null)[] = [...(showNoneOption ? [null] : []), ...filteredMasks];
-
-  useEffect(() => {
-    setQuery(selectedLabel);
-  }, [selectedLabel]);
-
-  useEffect(() => {
-    function onClickOutside(event: MouseEvent) {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-        setQuery(selectedLabel);
-      }
-    }
-    document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
-  }, [selectedLabel]);
-
-  function selectMask(mask: Mask | null) {
-    onChange(mask?.mask_id ?? "");
-    setQuery(mask?.name ?? "");
-    setOpen(false);
-  }
-
-  function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      setOpen(true);
-      const direction = event.key === "ArrowDown" ? 1 : -1;
-      setActiveIndex((current) => Math.max(0, Math.min(options.length - 1, current + direction)));
-    } else if (event.key === "Enter" && open && options[activeIndex] !== undefined) {
-      event.preventDefault();
-      selectMask(options[activeIndex]);
-    } else if (event.key === "Escape") {
-      setOpen(false);
-      setQuery(selectedLabel);
-    }
-  }
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <div className="relative">
-        <MagnifyingGlassIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/30" />
-        <input
-          role="combobox"
-          aria-expanded={open}
-          aria-controls="task-mask-options"
-          aria-autocomplete="list"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setActiveIndex(0);
-            setOpen(true);
-          }}
-          onFocus={(event) => {
-            event.currentTarget.select();
-            setActiveIndex(0);
-            setOpen(true);
-          }}
-          onKeyDown={handleKeyDown}
-          autoComplete="off"
-          placeholder="Rechercher un mask…"
-          className="w-full bg-white/5 border border-white/10 rounded-lg py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-white/30"
-        />
-      </div>
-      {open && (
-        <div id="task-mask-options" role="listbox"
-          className="absolute left-0 right-0 top-full mt-1 z-50 max-h-48 overflow-y-auto rounded-lg border border-white/10 bg-neutral-900 p-1 shadow-xl">
-          {options.length === 0 ? (
-            <div className="px-2 py-2 text-xs text-white/30">Aucun mask trouvé</div>
-          ) : options.map((mask, index) => {
-            const optionValue = mask?.mask_id ?? "";
-            const selected = optionValue === value;
-            return (
-              <button key={optionValue || "none"} type="button" role="option" aria-selected={selected}
-                onMouseEnter={() => setActiveIndex(index)} onClick={() => selectMask(mask)}
-                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs ${index === activeIndex ? "bg-white/10 text-white" : "text-white/60 hover:bg-white/5 hover:text-white"}`}>
-                <span>{mask?.name ?? "Aucun (libre)"}</span>
-                {selected && <CheckIcon className="h-3.5 w-3.5 shrink-0 text-white" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-type TaskFormProps = {
-  initial?: Task;
-  tasks: Task[];
-  masks: Mask[];
-  calendars: Calendar[];
-  events: CalendarEvent[];
-  onSave: (data: Omit<Task, "task_id" | "created_at" | "updated_at">) => Promise<void>;
-  onDelete?: () => Promise<void>;
-  onClose: () => void;
-};
-
-function TaskOptionSection({ label, open, onToggle, children }: {
-  label: string;
-  open: boolean;
-  onToggle: () => void;
-  children: React.ReactNode;
-}) {
-  const title = label.replace(/^(un|une|des)\s+/, "");
-  const displayTitle = title.charAt(0).toUpperCase() + title.slice(1);
-  return (
-    <div className={`rounded-lg border transition-colors ${open ? "border-white/10 bg-white/[0.02]" : "border-white/5"}`}>
-      <button type="button" onClick={onToggle} aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-white/60 hover:text-white">
-        <span>{open ? displayTitle : `Ajouter ${label.toLowerCase()}`}</span>
-        {open ? <ChevronDownIcon className="h-3.5 w-3.5 rotate-180" /> : <PlusIcon className="h-3.5 w-3.5" />}
-      </button>
-      {open && <div className="border-t border-white/5 px-3 py-3">{children}</div>}
-    </div>
-  );
-}
-
-function TaskFormModal({ initial, tasks, masks, calendars, events, onSave, onDelete, onClose }: TaskFormProps) {
-  const [title, setTitle] = useState(initial?.title ?? "");
-  const [notes, setNotes] = useState(initial?.notes ?? "");
-  const [location, setLocation] = useState(initial?.location ?? "");
-  const [locationLat, setLocationLat] = useState<number | null>(initial?.location_lat ?? null);
-  const [locationLon, setLocationLon] = useState<number | null>(initial?.location_lon ?? null);
-  const [status, setStatus] = useState<TaskStatus>(initial?.status ?? "todo");
-  const [calendarId, setCalendarId] = useState<string | null>(initial?.calendar_id ?? calendars[0]?.calendar_id ?? null);
-  const [taskColor, setTaskColor] = useState<string | null>(initial?.color ?? null);
-  const [durationMinutes, setDurationMinutes] = useState(String(initial?.duration_minutes ?? 30));
-  const [priority, setPriority] = useState(String(initial?.priority ?? 0));
-  const [allowsOverlap, setAllowsOverlap] = useState(initial?.allows_overlap ?? false);
-  const [numericEnabled, setNumericEnabled] = useState(initial?.target_count != null);
-  const [targetCount, setTargetCount] = useState(initial?.target_count ?? 1);
-  const [currentCount, setCurrentCount] = useState(initial?.current_count ?? 0);
-  const [maskId, setMaskId] = useState(initial?.mask_id ?? "");
-  const defaultRecurrenceEnd = new Date();
-  defaultRecurrenceEnd.setDate(defaultRecurrenceEnd.getDate() + 28);
-  const [recurrenceEnabled, setRecurrenceEnabled] = useState((initial?.recurrence_days?.length ?? 0) > 0);
-  const [recurrenceDays, setRecurrenceDays] = useState<number[]>(initial?.recurrence_days ?? []);
-  const [recurrenceTime, setRecurrenceTime] = useState(initial?.recurrence_time ?? "17:00");
-  const [recurrenceStart, setRecurrenceStart] = useState(initial?.recurrence_start ?? toLocalDateStr(new Date()));
-  const [recurrenceEnd, setRecurrenceEnd] = useState(initial?.recurrence_end ?? toLocalDateStr(defaultRecurrenceEnd));
-  const recurrenceTimezone = initial?.recurrence_timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
-
-  // Deadline: display value + resolved ISO + optional linked event id
-  const [deadlineDisplay, setDeadlineDisplay] = useState<string>(() => {
-    if (initial?.deadline_event_id) {
-      const ev = events.find(e => e.event_id === initial.deadline_event_id);
-      return ev ? `📅 ${ev.title}` : "";
-    }
-    if (initial?.deadline) return new Date(initial.deadline).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
-    return "";
-  });
-  const [deadlineIso, setDeadlineIso] = useState<string | null>(initial?.deadline ?? null);
-  const [deadlineEventId, setDeadlineEventId] = useState<string | null>(initial?.deadline_event_id ?? null);
-
-  // Requirements (event-linked OR task-linked)
-  const [dependencies, setDependencies] = useState<string[]>(initial?.dependencies ?? []);
-  const [dependencyEventIds, setDependencyEventIds] = useState<string[]>(initial?.dependency_event_ids ?? []);
-  // For adding a new requirement via LinkedDateInput (used as event picker only here)
-  const [reqDisplay, setReqDisplay] = useState("");
-  const [reqEventId, setReqEventId] = useState<string | null>(null);
-  const [showMask, setShowMask] = useState(Boolean(initial?.mask_id));
-  const [showRecurrence, setShowRecurrence] = useState((initial?.recurrence_days?.length ?? 0) > 0);
-  const [showDeadline, setShowDeadline] = useState(Boolean(initial?.deadline || initial?.deadline_event_id));
-  const [showRequirements, setShowRequirements] = useState(
-    (initial?.dependencies.length ?? 0) > 0 || (initial?.dependency_event_ids.length ?? 0) > 0,
-  );
-  const [showLocation, setShowLocation] = useState(Boolean(initial?.location || initial?.location_lat != null || initial?.location_lon != null));
-  const [showNotes, setShowNotes] = useState(Boolean(initial?.notes));
-  const [showNumericGoal, setShowNumericGoal] = useState(initial?.target_count != null);
-  const [showNonBlocking, setShowNonBlocking] = useState(initial?.allows_overlap ?? false);
-
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  function addRequirement() {
-    if (!reqEventId) return;
-    if (!dependencyEventIds.includes(reqEventId)) {
-      setDependencyEventIds([...dependencyEventIds, reqEventId]);
-    }
-    setReqDisplay("");
-    setReqEventId(null);
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!title.trim()) { setError("Un titre est requis."); return; }
-    if (recurrenceEnabled && recurrenceDays.length === 0) { setError("Sélectionnez au moins un jour de récurrence."); return; }
-    if (recurrenceEnabled && recurrenceEnd < recurrenceStart) { setError("La fin de la récurrence doit suivre son début."); return; }
-    if (numericEnabled && targetCount < 1) { setError("L'objectif numérique doit être supérieur à zéro."); return; }
-    setSaving(true);
-    try {
-      await onSave({
-        calendar_id: calendarId,
-        color: taskColor,
-        title: title.trim(),
-        notes: notes.trim() || null,
-        location: location.trim() || null,
-        location_lat: locationLat,
-        location_lon: locationLon,
-        type: "dynamic",
-        status,
-        started_at: initial?.started_at ?? null,
-        completed_at: initial?.completed_at ?? null,
-        start_at: null,
-        end_at: null,
-        all_day: false,
-        allows_overlap: allowsOverlap,
-        duration_minutes: parseInt(durationMinutes) || 30,
-        deadline: deadlineEventId ? null : deadlineIso,
-        deadline_event_id: deadlineEventId,
-        mask_id: maskId || null,
-        dependencies,
-        dependency_event_ids: dependencyEventIds,
-        priority: parseInt(priority) || 0,
-        target_count: numericEnabled ? Math.max(1, Math.floor(targetCount)) : null,
-        current_count: numericEnabled ? Math.max(0, Math.min(Math.floor(currentCount), Math.floor(targetCount))) : null,
-        recurrence_days: recurrenceEnabled ? recurrenceDays : [],
-        recurrence_time: recurrenceEnabled ? recurrenceTime : null,
-        recurrence_start: recurrenceEnabled ? recurrenceStart : null,
-        recurrence_end: recurrenceEnabled ? recurrenceEnd : null,
-        recurrence_timezone: recurrenceEnabled ? recurrenceTimezone : null,
-      });
-      onClose();
-    } catch {
-      setError("Erreur lors de la sauvegarde.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const otherTasks = tasks.filter((t) => t.task_id !== initial?.task_id);
-  const parsedDurationMinutes = parseInt(durationMinutes) || 0;
-  const estimatedTotalMinutes = parsedDurationMinutes * targetCount;
-  const estimatedRemainingMinutes = parsedDurationMinutes * Math.max(0, targetCount - currentCount);
-
-  return (
-    <Backdrop onClose={onClose}>
-      <div className="bg-black/40 backdrop-blur-sm border border-white/10 rounded-xl shadow-2xl w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-white font-semibold text-sm">
-            {initial ? "Modifier la tâche" : "Nouvelle tâche"}
-          </h2>
-          <button onClick={onClose} className="text-white/40 hover:text-white transition-colors">
-            <XMarkIcon className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3">
-          {/* Title */}
-          <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)}
-            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-sky-500/60"
-            placeholder="Titre de la tâche" />
-
-          {/* Status + Calendar */}
-          <div className={`grid gap-2 ${initial ? "grid-cols-2" : "grid-cols-1"}`}>
-            {initial && <div className="flex items-center gap-2">
-              <label className="text-xs text-white/40 shrink-0">Statut</label>
-              <select value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none appearance-none">
-                {(["todo", "in_progress", "done", "failed"] as TaskStatus[]).map((s) => (
-                  <option key={s} value={s} style={{ background: "#171717" }}>{STATUS_LABELS[s]}</option>
-                ))}
-              </select>
-            </div>}
-            {calendars.length > 0 && (
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-white/40 shrink-0">Agenda</label>
-                <select value={calendarId ?? ""} onChange={(e) => setCalendarId(e.target.value || null)}
-                  className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none appearance-none">
-                  <option value="" style={{ background: "#171717" }}>— aucun —</option>
-                  {calendars.map((c) => (
-                    <option key={c.calendar_id} value={c.calendar_id} style={{ background: "#171717" }}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          <ColorOverridePicker
-            value={taskColor}
-            defaultColor={calendars.find((calendar) => calendar.calendar_id === calendarId)?.color ?? "#64748b"}
-            onChange={setTaskColor}
-          />
-
-          {/* Duration + Priority */}
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-xs text-white/40 mb-1">{numericEnabled ? "Durée unitaire (min)" : "Durée (min)"}</label>
-              <input type="number" min="5" step="5" value={durationMinutes} onChange={(e) => setDurationMinutes(e.target.value)}
-                className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none" />
-              {numericEnabled && (
-                <p className="mt-1 text-[10px] leading-tight text-white/40">
-                  Attention, durée unitaire. Total estimé : {estimatedTotalMinutes} min · Restant : {estimatedRemainingMinutes} min
-                </p>
-              )}
-            </div>
-            <div>
-              <label className="block text-xs text-white/40 mb-1">Priorité (0-10)</label>
-              <input type="number" min="0" max="10" value={priority} onChange={(e) => setPriority(e.target.value)}
-                className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none" />
-            </div>
-          </div>
-
-          <TaskOptionSection label="un objectif numérique" open={showNumericGoal} onToggle={() => {
-            setShowNumericGoal((open) => !open);
-            if (!showNumericGoal) setNumericEnabled(true);
-          }}>
-            <div className="space-y-3">
-              <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
-                <input type="checkbox" checked={numericEnabled} onChange={(event) => setNumericEnabled(event.target.checked)} className="h-3.5 w-3.5 accent-white" />
-                Activer l'objectif numérique
-              </label>
-              {numericEnabled && (
-                <>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-xs text-white/40 mb-1">Progression</label>
-                      <div className="flex items-center rounded-lg border border-white/10 bg-white/5">
-                        <button type="button" aria-label="Diminuer" onClick={() => setCurrentCount((count) => Math.max(0, count - 1))}
-                          className="p-1.5 text-white/40 hover:text-white"><MinusIcon className="h-3.5 w-3.5" /></button>
-                        <input type="number" min="0" max={targetCount} value={currentCount}
-                          onChange={(event) => setCurrentCount(Math.max(0, Math.min(Number(event.target.value), targetCount)))}
-                          className="min-w-0 flex-1 bg-transparent text-center text-xs text-white focus:outline-none" />
-                        <button type="button" aria-label="Augmenter" onClick={() => setCurrentCount((count) => Math.min(targetCount, count + 1))}
-                          className="p-1.5 text-white/40 hover:text-white"><PlusIcon className="h-3.5 w-3.5" /></button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-white/40 mb-1">Objectif</label>
-                      <input type="number" min="1" value={targetCount} onChange={(event) => {
-                        const target = Math.max(1, Number(event.target.value));
-                        setTargetCount(target);
-                        setCurrentCount((count) => Math.min(count, target));
-                      }} className="w-full rounded-lg border border-white/10 bg-white/5 px-2 py-1.5 text-xs text-white focus:outline-none" />
-                    </div>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
-                    <div className="h-full bg-white transition-[width]" style={{ width: `${Math.min(100, currentCount / targetCount * 100)}%` }} />
-                  </div>
-                </>
-              )}
-            </div>
-          </TaskOptionSection>
-
-          <TaskOptionSection label="un créneau non bloquant" open={showNonBlocking} onToggle={() => {
-            setShowNonBlocking((open) => !open);
-            if (!showNonBlocking) setAllowsOverlap(true);
-          }}>
-            <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
-              <input type="checkbox" checked={allowsOverlap} onChange={(event) => setAllowsOverlap(event.target.checked)}
-                className="h-3.5 w-3.5 accent-white" />
-              Autoriser le chevauchement
-            </label>
-          </TaskOptionSection>
-
-          <TaskOptionSection label="un masque" open={showMask} onToggle={() => setShowMask((open) => !open)}>
-            <MaskPicker masks={masks} value={maskId} onChange={setMaskId} />
-          </TaskOptionSection>
-
-          <TaskOptionSection label="une récurrence" open={showRecurrence} onToggle={() => {
-            setShowRecurrence((open) => !open);
-            if (!showRecurrence) setRecurrenceEnabled(true);
-          }}>
-            <div className="space-y-3">
-              <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
-                <input type="checkbox" checked={recurrenceEnabled} onChange={(e) => setRecurrenceEnabled(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-white" />
-                Activer la récurrence
-              </label>
-              {recurrenceEnabled && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="grid grid-cols-7 gap-1" role="group" aria-label="Jours de récurrence">
-                    {RECURRENCE_DAYS.map(({ label, day }) => {
-                      const selected = recurrenceDays.includes(day);
-                      return (
-                        <button key={day} type="button" aria-label={DAY_NAMES[day]} aria-pressed={selected}
-                          onClick={() => setRecurrenceDays(selected ? recurrenceDays.filter((value) => value !== day) : [...recurrenceDays, day])}
-                          className={`h-7 w-7 rounded border text-xs transition-colors ${selected ? "bg-white/20 border-white/60 text-white" : "bg-white/5 border-white/10 text-white/40 hover:text-white/70"}`}>
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <button type="button" onClick={() => {
-                    setRecurrenceDays([1, 2, 3, 4, 5]);
-                    const weekMask = masks.find((mask) => mask.mask_id === "native-week" || mask.name === "Semaine");
-                    if (weekMask) { setMaskId(weekMask.mask_id); setShowMask(true); }
-                  }} className="text-xs text-white/60 hover:text-white transition-colors">
-                    Semaine
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-xs text-white/40 mb-1">Heure</label>
-                    <input type="time" required value={recurrenceTime} onChange={(e) => setRecurrenceTime(e.target.value)}
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-white/40 mb-1">Du</label>
-                    <input type="date" required value={recurrenceStart} onChange={(e) => setRecurrenceStart(e.target.value)}
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-white/40 mb-1">Au</label>
-                    <input type="date" required min={recurrenceStart} value={recurrenceEnd} onChange={(e) => setRecurrenceEnd(e.target.value)}
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none" />
-                  </div>
-                </div>
-              </div>
-              )}
-            </div>
-          </TaskOptionSection>
-
-          <TaskOptionSection label="un prérequis" open={showRequirements} onToggle={() => setShowRequirements((open) => !open)}>
-            <label className="block text-xs text-white/40 mb-1">Prérequis (optionnel)</label>
-            {/* Add via linked input */}
-            <div className="flex gap-1 mb-2">
-              <div className="flex-1 relative">
-                <LinkedDateInput
-                  label=""
-                  value={reqDisplay}
-                  linkedEventId={reqEventId}
-                  events={events}
-                  onChange={setReqDisplay}
-                  onSelect={(_iso, evId) => { setReqEventId(evId); }}
-                  onClear={() => { setReqDisplay(""); setReqEventId(null); }}
-                />
-              </div>
-              <button type="button" onClick={addRequirement} disabled={!reqEventId}
-                className="self-end mb-0.5 px-2 py-1.5 text-xs rounded-lg bg-white/10 hover:bg-white/20 text-white/60 hover:text-white disabled:opacity-30 transition-all shrink-0">
-                <PlusIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Linked event requirements */}
-            {dependencyEventIds.length > 0 && (
-              <div className="flex flex-col gap-1 mb-1">
-                {dependencyEventIds.map((eid) => {
-                  const ev = events.find(e => e.event_id === eid);
-                  return (
-                    <div key={eid} className="flex items-center gap-2 px-2 py-1 rounded-lg bg-purple-500/10 border border-purple-500/20 text-xs">
-                      <span className="text-purple-300">📅</span>
-                      <span className="flex-1 text-white/70 truncate">{ev?.title ?? eid}</span>
-                      <span className="text-white/30 shrink-0">{ev ? new Date(ev.start_at).toLocaleDateString("fr-FR", { day: "2-digit", month: "short" }) : ""}</span>
-                      <button type="button" onClick={() => setDependencyEventIds(dependencyEventIds.filter(id => id !== eid))}
-                        className="text-white/30 hover:text-red-400 transition-colors shrink-0">
-                        <XMarkIcon className="h-3 w-3" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Task requirements */}
-            {otherTasks.length > 0 && (
-              <div className="flex flex-col gap-1 max-h-28 overflow-y-auto border border-white/5 rounded-lg p-2">
-                {otherTasks.map((t) => {
-                  const checked = dependencies.includes(t.task_id);
-                  return (
-                    <label key={t.task_id} className="flex items-center gap-2 cursor-pointer py-0.5">
-                      <input type="checkbox" checked={checked}
-                        onChange={() => setDependencies(checked ? dependencies.filter((d) => d !== t.task_id) : [...dependencies, t.task_id])}
-                        className="accent-white" />
-                      <span className="text-xs text-white/60 truncate flex-1">{t.title}</span>
-                      <span className={`text-[10px] shrink-0 ${STATUS_COLORS[t.status]}`}>{STATUS_LABELS[t.status]}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </TaskOptionSection>
-
-          <TaskOptionSection label="une échéance" open={showDeadline} onToggle={() => setShowDeadline((open) => !open)}>
-            <LinkedDateInput
-              label="Échéance"
-              value={deadlineDisplay}
-              linkedEventId={deadlineEventId}
-              events={events}
-              onChange={setDeadlineDisplay}
-              onSelect={(iso, evId) => { setDeadlineIso(iso); setDeadlineEventId(evId); }}
-              onClear={() => { setDeadlineIso(null); setDeadlineEventId(null); }}
-            />
-          </TaskOptionSection>
-
-          <TaskOptionSection label="un lieu" open={showLocation} onToggle={() => setShowLocation((open) => !open)}>
-            <LocationInput value={location}
-              onChange={(v) => { setLocation(v); setLocationLat(null); setLocationLon(null); }}
-              onSelect={(r) => { setLocationLat(r.lat); setLocationLon(r.lon); }} />
-          </TaskOptionSection>
-
-          <TaskOptionSection label="des notes" open={showNotes} onToggle={() => setShowNotes((open) => !open)}>
-          <div className="flex items-start gap-2">
-            <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2}
-              className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30 resize-none"
-              placeholder="Notes (optionnel)" />
-          </div>
-          </TaskOptionSection>
-
-          {error && <p className="text-xs text-red-400">{error}</p>}
-
-          <div className="flex items-center justify-between pt-1">
-            {onDelete ? (
-              <button type="button" onClick={() => { void onDelete?.().then(onClose); }} disabled={saving}
-                className="text-xs text-red-400 hover:text-red-300 transition-colors">Supprimer</button>
-            ) : <span />}
-            <div className="flex gap-2">
-              <button type="button" onClick={onClose}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all">Annuler</button>
-              <button type="submit" disabled={saving}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white hover:bg-white/90 text-neutral-900 font-medium transition-all disabled:opacity-50">
-                {saving ? "…" : "Enregistrer"}
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </Backdrop>
   );
 }
 
@@ -2139,13 +1311,13 @@ function TaskFormModal({ initial, tasks, masks, calendars, events, onSave, onDel
 
 // Day display order: Mon=1…Sat=6, Sun=0 — Sunday shown last
 const DAY_SHORT_ORDERED: { label: string; value: number }[] = [
-  { label: "Lun", value: 1 },
-  { label: "Mar", value: 2 },
-  { label: "Mer", value: 3 },
-  { label: "Jeu", value: 4 },
-  { label: "Ven", value: 5 },
-  { label: "Sam", value: 6 },
-  { label: "Dim", value: 0 },
+  { label: "Mon", value: 1 },
+  { label: "Tue", value: 2 },
+  { label: "Wed", value: 3 },
+  { label: "Thu", value: 4 },
+  { label: "Fri", value: 5 },
+  { label: "Sat", value: 6 },
+  { label: "Sun", value: 0 },
 ];
 function MaskFormModal({ initial, onSave, onDelete, onClose, allMasks }: {
   initial?: Mask;
@@ -2193,10 +1365,11 @@ function MaskFormModal({ initial, onSave, onDelete, onClose, allMasks }: {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
     if (readOnly) { onClose(); return; }
-    if (!name.trim()) { setError("Un nom est requis."); return; }
+    if (!name.trim()) { setError("A name is required."); return; }
     if (dateRanges.some((range) => range.end_date < range.start_date || range.end <= range.start)) {
-      setError("Chaque plage stricte doit avoir une fin postérieure à son début.");
+      setError("Each date range must end after it starts.");
       return;
     }
     setSaving(true);
@@ -2204,31 +1377,45 @@ function MaskFormModal({ initial, onSave, onDelete, onClose, allMasks }: {
       await onSave({ name: name.trim(), type: "custom", slots, date_ranges: dateRanges, operations: ops });
       onClose();
     } catch {
-      setError("Erreur lors de la sauvegarde.");
+      setError("Failed to save.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!onDelete || readOnly || saving) return;
+    setSaving(true);
+    try {
+      await onDelete();
+      onClose();
+    } catch {
+      setError("Failed to delete.");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <Backdrop onClose={onClose}>
-      <div className="bg-black/40 backdrop-blur-sm border border-white/10 rounded-xl shadow-2xl w-full max-w-md p-5 max-h-[90vh] overflow-y-auto">
+    <Backdrop onClose={onClose} busy={saving}>
+      <div className="bg-black border border-white/10 rounded-xl shadow-2xl w-full max-w-md p-5 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-white font-semibold text-sm">
-            {readOnly ? "Détail du mask" : initial ? "Modifier le mask" : "Nouveau mask"}
+            {readOnly ? "Mask details" : initial ? "Edit mask" : "New mask"}
           </h2>
-          <button onClick={onClose} className="text-white/40 hover:text-white"><XMarkIcon className="h-4 w-4" /></button>
+          <button onClick={onClose} disabled={saving} aria-label="Close" title="Close — Escape" aria-keyshortcuts="Escape"
+            className="text-white/40 hover:text-white disabled:opacity-50"><XMarkIcon className="h-4 w-4" /></button>
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
           <input autoFocus={!readOnly} value={name} onChange={(e) => setName(e.target.value)} disabled={readOnly}
             className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30 disabled:opacity-60"
-            placeholder="Nom du mask (ex: Travail, Ouverture magasin…)" />
+            placeholder="Mask name (e.g. Work, Store opening…)" />
 
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-white/40">Créneaux horaires</span>
+              <span className="text-xs text-white/40">Time slots</span>
               {!readOnly && <button type="button" onClick={addSlot} className="text-xs text-white/60 hover:text-white flex items-center gap-1">
-                <PlusIcon className="h-3 w-3" /> Ajouter
+                <PlusIcon className="h-3 w-3" /> Add
               </button>}
             </div>
             {slots.map((slot, i) => (
@@ -2251,12 +1438,12 @@ function MaskFormModal({ initial, onSave, onDelete, onClose, allMasks }: {
 
           <div className="border-t border-white/10 pt-3">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-white/40">Plages strictes</span>
+              <span className="text-xs text-white/40">Date ranges</span>
               {!readOnly && <button type="button" onClick={addDateRange} className="text-xs text-white/60 hover:text-white flex items-center gap-1">
-                <PlusIcon className="h-3 w-3" /> Ajouter
+                <PlusIcon className="h-3 w-3" /> Add
               </button>}
             </div>
-            {dateRanges.length === 0 && <p className="text-xs text-white/20 italic">Aucune plage datée</p>}
+            {dateRanges.length === 0 && <p className="text-xs text-white/20 italic">No date ranges</p>}
             {dateRanges.map((range, i) => (
               <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-1.5 mb-2 rounded-lg border border-white/5 p-2">
                 <input type="date" value={range.start_date} disabled={readOnly} onChange={(e) => updateDateRange(i, "start_date", e.target.value)}
@@ -2277,17 +1464,17 @@ function MaskFormModal({ initial, onSave, onDelete, onClose, allMasks }: {
           {allMasks.length > 0 && (
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-white/40">Opérations sur d'autres masks</span>
+                <span className="text-xs text-white/40">Operations on other masks</span>
                 {!readOnly && <button type="button" onClick={addOp} className="text-xs text-white/60 hover:text-white flex items-center gap-1">
-                  <PlusIcon className="h-3 w-3" /> Ajouter
+                  <PlusIcon className="h-3 w-3" /> Add
                 </button>}
               </div>
               {ops.map((op, i) => (
                 <div key={i} className="flex items-center gap-1.5 mb-1.5">
                   <select value={op.op} disabled={readOnly} onChange={(e) => setOps(ops.map((o, idx) => idx === i ? { ...o, op: e.target.value as "add" | "subtract" } : o))}
                     className="bg-white/5 border border-white/10 rounded px-1.5 py-1 text-xs text-white focus:outline-none appearance-none">
-                    <option value="add" style={{ background: "#171717" }}>+ Ajouter</option>
-                    <option value="subtract" style={{ background: "#171717" }}>− Soustraire</option>
+                    <option value="add" style={{ background: "#171717" }}>+ Add</option>
+                    <option value="subtract" style={{ background: "#171717" }}>− Subtract</option>
                   </select>
                   <select value={op.mask_id} disabled={readOnly} onChange={(e) => setOps(ops.map((o, idx) => idx === i ? { ...o, mask_id: e.target.value } : o))}
                     className="flex-1 bg-white/5 border border-white/10 rounded px-1.5 py-1 text-xs text-white focus:outline-none appearance-none">
@@ -2302,284 +1489,39 @@ function MaskFormModal({ initial, onSave, onDelete, onClose, allMasks }: {
           )}
 
           {error && <p className="text-xs text-red-400">{error}</p>}
-          <div className="flex items-center justify-between gap-2 pt-1">
-            {onDelete && !readOnly ? (
-              <button type="button" onClick={() => { void onDelete().then(onClose); }}
-                className="text-xs text-red-400 hover:text-red-300 transition-colors">Supprimer</button>
-            ) : <span />}
-            <div className="flex gap-2">
-            <button type="button" onClick={onClose} className="px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all">Annuler</button>
-            {!readOnly && <button type="submit" disabled={saving} className="px-3 py-1.5 text-xs rounded-lg bg-white hover:bg-white/90 text-neutral-900 font-medium disabled:opacity-50">
-              {saving ? "…" : initial ? "Enregistrer" : "Créer"}
-            </button>}
-            </div>
-          </div>
+          <ModalActions onClose={onClose} onDelete={onDelete ? handleDelete : undefined} saving={saving}
+            submitLabel={initial ? "Save" : "Create"} readOnly={readOnly} />
         </form>
       </div>
     </Backdrop>
   );
 }
 
-// ─── Task pool panel ──────────────────────────────────────────────────────────
-
-type SidePanel = "calendars" | "tasks" | "masks";
-
-type TaskPoolPanelProps = {
-  tasks: Task[];
-  masks: Mask[];
-  calendars: Calendar[];
-  onNewTask: () => void;
-  onEditTask: (t: Task) => void;
-  onQuickStatus: (t: Task, s: TaskStatus) => void;
-  onDeleteTask: (t: Task) => Promise<void>;
-  onConvertTask: (t: Task) => Promise<void>;
-  onDuplicateTask: (task: Task) => Promise<void>;
-  onIncrementTask: (task: Task) => Promise<void>;
-};
-
-function TaskPoolPanel({ tasks, masks, calendars, onNewTask, onEditTask, onQuickStatus, onDeleteTask, onConvertTask, onDuplicateTask, onIncrementTask }: TaskPoolPanelProps) {
-  const [contextMenu, setContextMenu] = useState<{ task: Task; x: number; y: number } | null>(null);
-  const [incrementingTaskId, setIncrementingTaskId] = useState<string | null>(null);
-  const doneTasks = new Set(tasks.filter((t) => t.status === "done").map((t) => t.task_id));
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    window.addEventListener("mousedown", close);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [contextMenu]);
-
-  function isUnlocked(t: Task): boolean {
-    return t.type !== "dynamic" || t.dependencies.every((d) => doneTasks.has(d));
-  }
-
-  async function incrementTask(task: Task) {
-    if (incrementingTaskId) return;
-    setIncrementingTaskId(task.task_id);
-    try {
-      await onIncrementTask(task);
-    } finally {
-      setIncrementingTaskId(null);
-    }
-  }
-
-  const byStatus: Record<TaskStatus, Task[]> = { todo: [], in_progress: [], done: [], failed: [] };
-  for (const t of tasks) byStatus[t.status].push(t);
-  byStatus.todo.sort((left, right) => {
-    const availabilityDelta = Number(isUnlocked(right)) - Number(isUnlocked(left));
-    if (availabilityDelta !== 0) return availabilityDelta;
-    if (right.priority !== left.priority) return right.priority - left.priority;
-    if (left.deadline && right.deadline) return left.deadline.localeCompare(right.deadline);
-    if (left.deadline) return -1;
-    if (right.deadline) return 1;
-    return left.created_at.localeCompare(right.created_at);
-  });
-  byStatus.in_progress.sort((left, right) => (left.started_at ?? left.updated_at).localeCompare(right.started_at ?? right.updated_at));
-  byStatus.done.sort((left, right) => (right.completed_at ?? right.updated_at).localeCompare(left.completed_at ?? left.updated_at));
-
-  const sections: { key: TaskStatus; label: string; icon: React.ReactNode }[] = [
-    { key: "in_progress", label: "En cours", icon: <ArrowPathIcon className="h-3.5 w-3.5" /> },
-    { key: "todo", label: "À faire", icon: <ListBulletIcon className="h-3.5 w-3.5" /> },
-    { key: "failed", label: "Échoué", icon: <ExclamationCircleIcon className="h-3.5 w-3.5" /> },
-    { key: "done", label: "Terminé", icon: <CheckCircleIcon className="h-3.5 w-3.5" /> },
-  ];
-
-  return (
-    <>
-    <div className="flex flex-col gap-3 overflow-y-auto flex-1">
-      <button
-        onClick={onNewTask}
-        className="flex items-center justify-center gap-1.5 w-full py-2 text-xs rounded-lg border border-dashed border-white/10 text-white/40 hover:text-white hover:border-white/20 transition-all"
-      >
-        <PlusIcon className="h-3.5 w-3.5" />
-        Nouvelle tâche
-      </button>
-
-      {sections.map(({ key, label, icon }) => {
-        const sectionTasks = byStatus[key];
-        if (sectionTasks.length === 0 && key !== "todo") return null;
-        return (
-          <div key={key}>
-            <div className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest mb-1.5 ${STATUS_COLORS[key]} font-semibold`}>
-              {icon}
-              {label}
-              <span className="opacity-50 font-normal">({sectionTasks.length})</span>
-            </div>
-            <div className="flex flex-col gap-1">
-              {sectionTasks.length === 0 && (
-                <span className="text-xs text-white/15 italic px-1">Aucune tâche</span>
-              )}
-              {sectionTasks.map((t) => {
-                const unlocked = isUnlocked(t);
-                const mask = t.mask_id ? masks.find((m) => m.mask_id === t.mask_id) : null;
-                const color = t.color ?? (t.calendar_id ? calendars.find((calendar) => calendar.calendar_id === t.calendar_id)?.color : null) ?? "#64748b";
-                return (
-                  <div
-                    key={t.task_id}
-                    className={`group rounded-lg px-2 py-1.5 border transition-all cursor-pointer ${
-                      unlocked
-                        ? "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"
-                        : "border-white/5 bg-black/20 opacity-50"
-                    }`}
-                    onClick={() => onEditTask(t)}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setContextMenu({
-                        task: t,
-                        x: Math.min(event.clientX, window.innerWidth - 190),
-                        y: Math.min(event.clientY, window.innerHeight - 170),
-                      });
-                    }}
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (t.target_count != null) {
-                            void incrementTask(t);
-                            return;
-                          }
-                          const next: TaskStatus = t.status === "done" ? "todo" : t.status === "todo" ? "in_progress" : t.status === "in_progress" ? "done" : "todo";
-                          onQuickStatus(t, next);
-                        }}
-                        className="shrink-0"
-                      >
-                        {t.status === "done"
-                          ? <CheckCircleSolidIcon className="h-3.5 w-3.5 text-green-400" />
-                          : t.status === "in_progress"
-                          ? <ArrowPathIcon className="h-3.5 w-3.5 text-blue-400" />
-                          : t.status === "failed"
-                          ? <ExclamationCircleIcon className="h-3.5 w-3.5 text-red-400" />
-                          : <div className="h-3.5 w-3.5 rounded-full border border-white/20" />}
-                      </button>
-                      <span className={`text-xs truncate flex-1 ${t.status === "done" ? "line-through text-white/30" : "text-white/70"}`}>
-                        {t.title}
-                      </span>
-                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                      <span className={`text-[9px] shrink-0 rounded px-1 py-0.5 ${t.type === "fixed" ? "bg-red-500/20 text-red-400" : "bg-blue-500/20 text-blue-400"}`}>
-                        {t.type === "fixed" ? "fixe" : "dyn."}
-                      </span>
-                    </div>
-                    {t.type === "dynamic" && (
-                      <div className="flex items-center gap-2 mt-0.5 pl-5 flex-wrap">
-                        {t.target_count != null && t.current_count != null && (
-                          <div className="flex w-full items-center gap-1.5">
-                            <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/10">
-                              <div className="h-full rounded-full" style={{ width: `${Math.min(100, t.current_count / t.target_count * 100)}%`, backgroundColor: color }} />
-                            </div>
-                            <span className="text-[10px] tabular-nums text-white/40">{t.current_count}/{t.target_count}</span>
-                            {t.current_count < t.target_count && (
-                              <button type="button" title="Incrémenter" aria-label={`Incrémenter ${t.title}`}
-                                disabled={incrementingTaskId === t.task_id}
-                                onClick={(event) => { event.stopPropagation(); void incrementTask(t); }}
-                                className="flex h-4 w-4 items-center justify-center rounded text-white/40 hover:bg-white/10 hover:text-white disabled:opacity-30">
-                                <PlusIcon className="h-3 w-3" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        {t.duration_minutes && (
-                          <span className="text-[10px] text-white/30 flex items-center gap-0.5">
-                            <ClockIcon className="h-2.5 w-2.5" />
-                            {t.target_count != null && t.current_count != null
-                              ? `${t.duration_minutes} min/unité · ${t.duration_minutes * Math.max(0, t.target_count - t.current_count)} min restantes`
-                              : `${t.duration_minutes} min`}
-                          </span>
-                        )}
-                        {t.allows_overlap && (
-                          <span className="text-[10px] text-white/35">non bloquant</span>
-                        )}
-                        {t.deadline && (
-                          <span className="text-[10px] text-orange-400/70 flex items-center gap-0.5">
-                            ⏰ {new Date(t.deadline).toLocaleDateString("fr-FR", { day: "2-digit", month: "short" })}
-                          </span>
-                        )}
-                        {mask && (
-                          <span className="text-[10px] text-purple-400/70 flex items-center gap-0.5">
-                            <AdjustmentsHorizontalIcon className="h-2.5 w-2.5" />{mask.name}
-                          </span>
-                        )}
-                        {t.dependencies.length > 0 && !unlocked && (
-                          <span className="text-[10px] text-yellow-400/70 flex items-center gap-0.5">
-                            <LinkIcon className="h-2.5 w-2.5" />bloqué ({t.dependencies.length})
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-    {contextMenu && (
-      <div className="fixed z-[70] min-w-44 rounded-lg border border-white/10 bg-neutral-900 p-1 shadow-xl"
-        style={{ left: contextMenu.x, top: contextMenu.y }} onMouseDown={(event) => event.stopPropagation()}>
-        <button type="button" onClick={() => { onEditTask(contextMenu.task); setContextMenu(null); }}
-          className="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-white/70 hover:bg-white/10 hover:text-white">
-          <PencilIcon className="h-3.5 w-3.5" /> Modifier
-        </button>
-        <button type="button" onClick={() => { void onDuplicateTask(contextMenu.task); setContextMenu(null); }}
-          className="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-white/70 hover:bg-white/10 hover:text-white">
-          <DocumentDuplicateIcon className="h-3.5 w-3.5" /> Dupliquer
-        </button>
-        <button type="button" onClick={() => { void onConvertTask(contextMenu.task); setContextMenu(null); }}
-          className="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-white/70 hover:bg-white/10 hover:text-white">
-          <CalendarDaysIcon className="h-3.5 w-3.5" /> Convertir en événement
-        </button>
-        <div className="my-1 h-px bg-white/10" />
-        <button type="button" onClick={() => {
-          const task = contextMenu.task;
-          setContextMenu(null);
-          if (window.confirm(`Supprimer la tâche « ${task.title} » ?`)) void onDeleteTask(task);
-        }} className="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-red-300 hover:bg-red-500/15">
-          <TrashIcon className="h-3.5 w-3.5" /> Supprimer
-        </button>
-      </div>
-    )}
-    </>
-  );
-}
-
 // ─── Masks panel ──────────────────────────────────────────────────────────────
 
-function MasksPanelContent({ masks, onNewMask, onOpenMask }: {
+function MasksPanelContent({ masks, onOpenMask }: {
   masks: Mask[];
-  onNewMask: () => void;
   onOpenMask: (mask: Mask) => void;
 }) {
   const groups = [
-    { label: "Primitifs", masks: masks.filter((mask) => mask.type === "native") },
-    { label: "Personnalisés", masks: masks.filter((mask) => mask.type === "custom") },
+    { label: "Built-in", masks: masks.filter((mask) => mask.type === "native") },
+    { label: "Custom", masks: masks.filter((mask) => mask.type === "custom") },
   ];
 
   return (
-    <div className="flex flex-col gap-3 overflow-y-auto flex-1">
-      <button
-        onClick={onNewMask}
-        className="flex items-center justify-center gap-1.5 w-full py-2 text-xs rounded-lg border border-dashed border-white/10 text-white/40 hover:text-white hover:border-white/20 transition-all"
-      >
-        <PlusIcon className="h-3.5 w-3.5" />
-        Nouveau mask
-      </button>
+    <div className="flex flex-col gap-3">
       {groups.map((group) => (
         <section key={group.label}>
           <h3 className="mb-1.5 text-[10px] font-semibold uppercase text-white/30">{group.label}</h3>
           <div className="flex flex-col gap-1">
-            {group.masks.length === 0 && <span className="px-1 text-xs italic text-white/15">Aucun mask</span>}
+            {group.masks.length === 0 && <span className="px-1 text-xs italic text-white/15">No masks</span>}
             {group.masks.map((mask) => (
               <button key={mask.mask_id} onClick={() => onOpenMask(mask)}
                 className="flex w-full items-center gap-2 rounded-lg border border-white/10 bg-white/[0.02] px-2.5 py-2 text-left hover:bg-white/[0.06] transition-colors">
                 <AdjustmentsHorizontalIcon className="h-3.5 w-3.5 shrink-0 text-white/40" />
                 <span className="min-w-0 flex-1 truncate text-xs font-medium text-white/70">{mask.name}</span>
                 <span className="rounded bg-white/10 px-1 py-0.5 text-[9px] text-white/40">
-                  {mask.type === "native" ? "natif" : "user"}
+                  {mask.type === "native" ? "built-in" : "custom"}
                 </span>
               </button>
             ))}
@@ -2593,7 +1535,7 @@ function MasksPanelContent({ masks, onNewMask, onOpenMask }: {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function CalendarPage() {
-  useDocumentTitle("Calendar");
+  useDocumentTitle("Planning");
 
   const today = new Date();
   const [view, setView] = useState<CalendarView>(() => {
@@ -2604,21 +1546,56 @@ export default function CalendarPage() {
 
   const [calendars, setCalendars] = useState<Calendar[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [tags, setTags] = useState<CalendarTag[]>([]);
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [masks, setMasks] = useState<Mask[]>([]);
   const [ghosts, setGhosts] = useState<GhostPlacement[]>([]);
-  const [hiddenCalendars, setHiddenCalendars] = useState<Set<string>>(new Set());
+  // Calendars hidden in the file picker: kept, so the app reopens on the same calendars.
+  const [hiddenCalendars, setHiddenCalendarsState] = useState<Set<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(environmentStorage.getItem(HIDDEN_CALENDARS_KEY) ?? "[]");
+      return new Set(Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : []);
+    } catch { return new Set(); }
+  });
+  const setHiddenCalendars = useCallback((next: Set<string> | ((previous: Set<string>) => Set<string>)) => {
+    setHiddenCalendarsState((previous) => {
+      const value = typeof next === "function" ? next(previous) : next;
+      environmentStorage.setItem(HIDDEN_CALENDARS_KEY, JSON.stringify([...value]));
+      return value;
+    });
+  }, []);
+  // Graph Events outputs set to "Live calendar in Planning": read-only calendars, hidden until picked, then computed by running the graph.
+  const navigate = useNavigate();
+  const { active } = useEnvironments();
+  const tasksAppEnabled = !active?.apps || active.apps.includes("tasks");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [graphSources, setGraphSources] = useState<GraphEventSource[]>([]);
+  const [shownGraphs, setShownGraphsState] = useState<Set<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(environmentStorage.getItem(SHOWN_GRAPHS_KEY) ?? "[]");
+      return new Set(Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : []);
+    } catch { return new Set(); }
+  });
+  const [graphData, setGraphData] = useState<Record<string, GraphCalendarState>>({});
+  // Set by "Open in Planning": once that graph's events are computed, the view moves to them.
+  const [focusGraph, setFocusGraph] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
-  const [sidePanel, setSidePanel] = useState<SidePanel>("calendars");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  /** Read at least once: before that, no calendar, task or tag means "not known yet". */
+  const [loaded, setLoaded] = useState(false);
 
   // Modals
   const [showCalendarForm, setShowCalendarForm] = useState(false);
   const [editingCalendar, setEditingCalendar] = useState<Calendar | null>(null);
+  const [showTagForm, setShowTagForm] = useState(false);
+  const [editingTag, setEditingTag] = useState<CalendarTag | null>(null);
   const [showEventForm, setShowEventForm] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [newEventDate, setNewEventDate] = useState<Date | null>(null);
-  const [showTaskForm, setShowTaskForm] = useState(false);
+  // Suggested slots of the tasks that are not planned yet.
+  const [showSuggestions, setShowSuggestions] = useState(() => localStorage.getItem(SHOW_SUGGESTIONS_KEY) !== "false");
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [showMaskForm, setShowMaskForm] = useState(false);
   const [editingMask, setEditingMask] = useState<Mask | null>(null);
@@ -2626,24 +1603,117 @@ export default function CalendarPage() {
   // Event detail popover
   const [detailEvent, setDetailEvent] = useState<CalendarEvent | null>(null);
   const detailAnchorRef = useRef<HTMLElement | null>(null);
+  // An event chosen in the search: once its day is on screen, its details open beside it.
+  const [revealEvent, setRevealEvent] = useState<CalendarEvent | null>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
+    // Without the Graph app the section simply stays empty.
+    void fetchGraphEventSources().then(setGraphSources).catch(() => setGraphSources([]));
+    setGraphData({});
     try {
-      const [cals, evs, tks, mks, ghs] = await Promise.all([
-        fetchCalendars(), fetchEvents(), fetchTasks(), fetchMasks(), fetchGhostPlacements(),
+      const [cals, evs, tks, mks, ghs, loadedTags] = await Promise.all([
+        fetchCalendars(), fetchEvents(), fetchTasks(), fetchMasks(), fetchGhostPlacements(), fetchTags(),
       ]);
       setCalendars(cals);
       setEvents(evs);
+      setTags(loadedTags);
+      setSelectedTagIds((previous) => previous.filter((id) => loadedTags.some((tag) => tag.tag_id === id)));
       setTasks(tks);
-      setMasks(mks);
+      setMasks(withMaskNames(mks));
       setGhosts(ghs);
+      setLoaded(true);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Failed to load planning.");
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  const setShownGraphs = useCallback((update: (previous: Set<string>) => Set<string>) => {
+    setShownGraphsState((previous) => {
+      const next = update(previous);
+      environmentStorage.setItem(SHOWN_GRAPHS_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }, []);
+
+  // `/planning?graph=<graphId>:<nodeId>` ("Open in Planning" from a Graph Events output) shows that graph only and moves to its events.
+  // Waits for the calendars, to know which ones to hide.
+  const requestedGraph = searchParams.get("graph");
+  useEffect(() => {
+    if (!requestedGraph || !loaded) return;
+    const key = `graph:${requestedGraph}`;
+    setHiddenCalendars(new Set(calendars.map((cal) => cal.calendar_id)));
+    setShownGraphs(() => new Set([key]));
+    setFocusGraph(key);
+    setSearchParams((params) => { params.delete("graph"); return params; }, { replace: true });
+  }, [requestedGraph, loaded, calendars, setSearchParams, setHiddenCalendars, setShownGraphs]);
+
+  useEffect(() => {
+    for (const source of graphSources) {
+      const key = graphCalendarKey(source);
+      if (!shownGraphs.has(key) || graphData[key]) continue;
+      setGraphData((previous) => ({ ...previous, [key]: { status: "loading" } }));
+      fetchGraphOutputRows(source.graphId, source.nodeId)
+        .then((data) => setGraphData((previous) => ({ ...previous, [key]: { status: "ok", ...graphRowsToEvents(source, data.rows) } })))
+        .catch((reason: unknown) => setGraphData((previous) => ({ ...previous, [key]: { status: "error", error: reason instanceof Error ? reason.message : "The graph could not run." } })));
+    }
+  }, [graphSources, shownGraphs, graphData]);
+
+  useEffect(() => {
+    if (!focusGraph) return;
+    const state = graphData[focusGraph];
+    if (!state || state.status === "loading") return;
+    setFocusGraph(null);
+    const list = [...(state.events ?? [])].sort((a, b) => a.start_at.localeCompare(b.start_at));
+    if (!list.length) return;
+    // The next event still to come, otherwise the latest one.
+    const now = Date.now();
+    const target = list.find((event) => new Date(event.end_at).getTime() >= now) ?? list[list.length - 1];
+    setViewDate(new Date(target.start_at));
+  }, [focusGraph, graphData]);
+
+  useEffect(() => {
+    if (!revealEvent) return;
+    const key = CSS.escape(revealEvent.occurrence_id ?? revealEvent.event_id);
+    // A busy month cell hides some of its events: the cell itself then stands for them.
+    const element = viewRef.current?.querySelector<HTMLElement>(`[data-event-key="${key}"]`)
+      ?? viewRef.current?.querySelector<HTMLElement>(`[data-day="${toLocalDateStr(eventDay(revealEvent))}"]`);
+    if (!element) { setRevealEvent(null); return; }
+    // The scroll is eased: wait for the event to settle before placing the details.
+    let top = Number.NaN;
+    let still = 0;
+    let frames = 0;
+    let frame = 0;
+    const settle = () => {
+      const now = element.getBoundingClientRect().top;
+      still = now === top ? still + 1 : 0;
+      top = now;
+      frames += 1;
+      if (still < 3 && frames < 90) { frame = window.requestAnimationFrame(settle); return; }
+      detailAnchorRef.current = element;
+      setDetailEvent(revealEvent);
+      setRevealEvent(null);
+    };
+    // A view just mounted sets up its ScrollArea in a timer: scroll after it.
+    const timer = window.setTimeout(() => {
+      revealInScrollArea(element);
+      frame = window.requestAnimationFrame(settle);
+    }, 20);
+    return () => { window.clearTimeout(timer); window.cancelAnimationFrame(frame); };
+  }, [revealEvent]);
+
+  function openSearchResult(result: SearchResult) {
+    if (result.kind === "task") { setDetailEvent(null); setEditingTask(result.task); return; }
+    setViewDate(eventDay(result.event));
+    setDetailEvent(null);
+    setRevealEvent(result.event);
+  }
 
   // ── Navigation ──────────────────────────────────────────────────────────────
 
@@ -2697,9 +1767,47 @@ export default function CalendarPage() {
     setEditingCalendar(null);
   }
 
+  async function handleSaveTag(name: string, color: string) {
+    if (editingTag) {
+      const updated = await updateTag(editingTag.tag_id, { name, color });
+      setTags((previous) => previous.map((tag) => tag.tag_id === updated.tag_id ? updated : tag));
+    } else {
+      const created = await createTag({ name, color });
+      setTags((previous) => [...previous, created]);
+    }
+  }
+
+  async function handleDeleteTag() {
+    if (!editingTag) return;
+    await deleteTag(editingTag.tag_id);
+    setTags((previous) => previous.filter((tag) => tag.tag_id !== editingTag.tag_id));
+    setSelectedTagIds((previous) => previous.filter((id) => id !== editingTag.tag_id));
+    setEvents((previous) => previous.map((event) => ({
+      ...event, tag_ids: event.tag_ids.filter((id) => id !== editingTag.tag_id),
+    })));
+    setDetailEvent(null);
+  }
+
   // ── Events ──────────────────────────────────────────────────────────────────
 
+  /** Runs a graph calendar again (after a local edit), keeping it shown. */
+  function refreshGraphCalendar(calendarId: string) {
+    setGraphData((previous) => { const next = { ...previous }; delete next[calendarId]; return next; });
+  }
+
   async function handleSaveEvent(data: Parameters<typeof createEvent>[0]) {
+    if (editingEvent && isGraphEvent(editingEvent)) {
+      // An editable live graph calendar: the change is kept as a local override of the graph's row.
+      const source = graphSourceOf(editingEvent.calendar_id);
+      if (!source) throw new Error("This graph calendar is no longer available.");
+      await saveGraphRecord(source.graphId, source.nodeId, graphEventKey(editingEvent.event_id), { event: {
+        title: data.title, start: data.start_at, end: data.end_at, allDay: data.all_day, location: data.location ?? "",
+        description: data.description ?? "", color: data.color ?? null, locationLat: data.location_lat ?? null, locationLon: data.location_lon ?? null,
+      } });
+      refreshGraphCalendar(editingEvent.calendar_id);
+      setEditingEvent(null);
+      return;
+    }
     if (editingEvent) {
       const updated = await updateEvent(editingEvent.event_id, data);
       setEvents((prev) => prev.map((e) => e.event_id === updated.event_id ? updated : e));
@@ -2712,6 +1820,15 @@ export default function CalendarPage() {
   }
 
   async function handleDeleteEvent(eventId: string) {
+    const graphEvent = graphEvents.find((event) => event.event_id === eventId);
+    if (graphEvent) {
+      const source = graphSourceOf(graphEvent.calendar_id);
+      if (!source) return;
+      await removeGraphRecord(source.graphId, source.nodeId, graphEventKey(eventId));
+      refreshGraphCalendar(graphEvent.calendar_id);
+      setDetailEvent(null);
+      return;
+    }
     await deleteEvent(eventId);
     setEvents((prev) => prev.filter((e) => e.event_id !== eventId));
     setDetailEvent(null);
@@ -2726,6 +1843,8 @@ export default function CalendarPage() {
   }
 
   function openEditEvent(ev: CalendarEvent) {
+    // Graph events open in the editor only when their live calendar's Read-only option is off.
+    if (isGraphEvent(ev) && graphSourceOf(ev.calendar_id)?.readOnly !== false) return;
     setEditingEvent(ev);
     setDetailEvent(null);
     setShowEventForm(true);
@@ -2738,124 +1857,29 @@ export default function CalendarPage() {
 
   // ── Tasks ────────────────────────────────────────────────────────────────────
 
-  async function handleSaveTask(data: Omit<Task, "task_id" | "created_at" | "updated_at">) {
-    if (editingTask) {
-      const updated = await updateTask(editingTask.task_id, data);
-      setTasks((prev) => prev.map((t) => t.task_id === updated.task_id ? updated : t));
-    } else {
-      const created = await createTask(data);
-      setTasks((prev) => [...prev, created]);
-    }
+  async function handleSaveTask(data: TaskFields) {
+    if (!editingTask) return;
+    const updated = await updateTask(editingTask.task_id, data);
+    setTasks((prev) => prev.map((t) => t.task_id === updated.task_id ? updated : t));
     // Recompute ghosts after task change
     const newGhosts = await fetchGhostPlacements();
     setGhosts(newGhosts);
     setEditingTask(null);
   }
 
-  async function deleteTaskRecord(task: Task) {
-    await deleteTask(task.task_id);
-    setTasks((prev) => prev.filter((item) => item.task_id !== task.task_id));
-    const newGhosts = await fetchGhostPlacements();
-    setGhosts(newGhosts);
-  }
-
   async function handleDeleteTask() {
     if (!editingTask) return;
-    await deleteTaskRecord(editingTask);
-    setEditingTask(null);
-  }
-
-  async function handleConvertTask(task: Task) {
-    const calendarId = task.calendar_id ?? calendars[0]?.calendar_id;
-    if (!calendarId) {
-      setEditingCalendar(null);
-      setShowCalendarForm(true);
-      return;
-    }
-
-    const firstGhost = ghosts
-      .filter((ghost) => ghost.task_id === task.task_id)
-      .sort((left, right) => left.suggested_start.localeCompare(right.suggested_start))[0];
-    const fallbackStart = new Date();
-    fallbackStart.setSeconds(0, 0);
-    fallbackStart.setMinutes(Math.ceil(fallbackStart.getMinutes() / 30) * 30);
-    const startAt = task.start_at ?? firstGhost?.suggested_start ?? fallbackStart.toISOString();
-    const endAt = task.end_at ?? firstGhost?.suggested_end
-      ?? new Date(new Date(startAt).getTime() + (task.duration_minutes ?? 30) * 60_000).toISOString();
-
-    const created = await createEvent({
-      calendar_id: calendarId,
-      color: task.color,
-      title: task.title,
-      description: task.notes ?? "",
-      location: task.location ?? "",
-      location_lat: task.location_lat,
-      location_lon: task.location_lon,
-      all_day: task.all_day,
-      allows_overlap: task.allows_overlap,
-      start_at: startAt,
-      end_at: endAt,
-      recurrence_days: task.recurrence_days,
-      recurrence_start: task.recurrence_start,
-      recurrence_end: task.recurrence_end,
-      recurrence_timezone: task.recurrence_timezone,
-    });
-    await deleteTask(task.task_id);
-    setEvents((prev) => [...prev, created]);
-    setTasks((prev) => prev.filter((item) => item.task_id !== task.task_id));
+    await deleteTask(editingTask.task_id);
+    setTasks((prev) => prev.filter((item) => item.task_id !== editingTask.task_id));
     setGhosts(await fetchGhostPlacements());
     setEditingTask(null);
-    setShowTaskForm(false);
   }
 
-  async function handleDuplicateTask(task: Task) {
-    const duplicated = await createTask({
-      calendar_id: task.calendar_id,
-      color: task.color,
-      title: `${task.title} (copie)`,
-      notes: task.notes,
-      location: task.location,
-      location_lat: task.location_lat,
-      location_lon: task.location_lon,
-      type: "dynamic",
-      status: "todo",
-      started_at: null,
-      completed_at: null,
-      start_at: null,
-      end_at: null,
-      all_day: false,
-      allows_overlap: task.allows_overlap,
-      duration_minutes: task.duration_minutes,
-      deadline: task.deadline,
-      deadline_event_id: task.deadline_event_id,
-      mask_id: task.mask_id,
-      dependencies: [...task.dependencies],
-      dependency_event_ids: [...task.dependency_event_ids],
-      priority: task.priority,
-      target_count: task.target_count,
-      current_count: task.target_count == null ? null : 0,
-      recurrence_days: [...task.recurrence_days],
-      recurrence_time: task.recurrence_time,
-      recurrence_start: task.recurrence_start,
-      recurrence_end: task.recurrence_end,
-      recurrence_timezone: task.recurrence_timezone,
+  function toggleSuggestions() {
+    setShowSuggestions((shown) => {
+      localStorage.setItem(SHOW_SUGGESTIONS_KEY, String(!shown));
+      return !shown;
     });
-    setTasks((prev) => [...prev, duplicated]);
-    setGhosts(await fetchGhostPlacements());
-  }
-
-  async function handleQuickStatus(task: Task, newStatus: TaskStatus) {
-    const updated = await updateTask(task.task_id, { status: newStatus });
-    setTasks((prev) => prev.map((t) => t.task_id === updated.task_id ? updated : t));
-    const newGhosts = await fetchGhostPlacements();
-    setGhosts(newGhosts);
-  }
-
-  async function handleIncrementTask(task: Task) {
-    if (task.target_count == null || task.current_count == null || task.current_count >= task.target_count) return;
-    const updated = await updateTask(task.task_id, { current_count: task.current_count + 1 });
-    setTasks((prev) => prev.map((item) => item.task_id === updated.task_id ? updated : item));
-    setGhosts(await fetchGhostPlacements());
   }
 
   // ── Masks ────────────────────────────────────────────────────────────────────
@@ -2879,7 +1903,11 @@ export default function CalendarPage() {
 
   // ── Derived ─────────────────────────────────────────────────────────────────
 
-  const calendarMap = Object.fromEntries(calendars.map((c) => [c.calendar_id, c]));
+  const graphCalendars = graphSources.map(graphCalendar);
+  const calendarMap = Object.fromEntries([...calendars, ...graphCalendars].map((c) => [c.calendar_id, c]));
+  const graphEvents = graphCalendars.flatMap((calendar) =>
+    shownGraphs.has(calendar.calendar_id) ? graphData[calendar.calendar_id]?.events ?? [] : []);
+  const graphSourceOf = (calendarId: string) => graphSources.find((source) => graphCalendarKey(source) === calendarId);
 
   const viewYear = viewDate.getFullYear();
   const viewMonth = viewDate.getMonth();
@@ -2887,8 +1915,12 @@ export default function CalendarPage() {
   const weekDays = getWeekDays(viewDate);
   const displayStart = view === "month" ? grid[0] : view === "week" ? weekDays[0] : viewDate;
   const displayEnd = view === "month" ? grid[grid.length - 1] : view === "week" ? weekDays[weekDays.length - 1] : viewDate;
-  const visibleEvents = expandRecurringEvents(events, displayStart, displayEnd)
-    .filter((event) => !hiddenCalendars.has(event.calendar_id));
+  const visibleEvents = expandRecurringEvents([...events, ...graphEvents], displayStart, displayEnd)
+    .filter((event) => !hiddenCalendars.has(event.calendar_id)
+      && selectedTagIds.every((id) => event.tag_ids.includes(id)));
+  // Tasks in progress stay on the calendar: only the suggestions can be hidden.
+  const shownGhosts = showSuggestions ? ghosts
+    : ghosts.filter((ghost) => tasks.find((task) => task.task_id === ghost.task_id)?.status === "in_progress");
   const completedTasks = tasks.filter((task) =>
     task.status === "done"
     && task.started_at
@@ -2913,7 +1945,7 @@ export default function CalendarPage() {
   function ghostsOnDay(day: Date): (GhostPlacement & { task: Task })[] {
     const dayStart = new Date(day.getFullYear(), day.getMonth(), day.getDate());
     const dayEnd = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59, 59, 999);
-    return ghosts.flatMap((g) => {
+    return shownGhosts.flatMap((g) => {
       const s = new Date(g.suggested_start);
       const e = new Date(g.suggested_end);
       if (s > dayEnd || e < dayStart) return [];
@@ -2939,113 +1971,89 @@ export default function CalendarPage() {
     });
   }
 
-  const unlockedPendingCount = tasks.filter((t) => {
-    if (t.status !== "todo") return false;
-    const doneTasks = new Set(tasks.filter((x) => x.status === "done").map((x) => x.task_id));
-    return t.type !== "dynamic" || t.dependencies.every((d) => doneTasks.has(d));
-  }).length;
+  const headerDisabled = loading || !!editingTask || showEventForm || showCalendarForm || showMaskForm || showTagForm;
+  // Calendars shown: picked in the file picker of the top bar. ⌘/Ctrl-click shows several together.
+  const shownCalendarIds = [...calendars.filter((cal) => !hiddenCalendars.has(cal.calendar_id)).map((cal) => cal.calendar_id),
+    ...graphCalendars.filter((cal) => shownGraphs.has(cal.calendar_id)).map((cal) => cal.calendar_id)];
+  const calendarPicker: FilePickerProps = {
+    label: "Calendars", multiple: true, recentKey: "planning_recent_calendars", loading,
+    sections: [{ id: "calendars", label: "Calendars", icon: <CalendarDaysIcon /> }, { id: "graphs", label: "Graphs", icon: <LuWorkflow /> }],
+    items: [
+      ...calendars.map((cal): FilePickerItem => ({
+        id: cal.calendar_id, name: cal.name, section: "calendars", icon: <CalendarDaysIcon />, color: cal.color,
+        meta: events.filter((event) => event.calendar_id === cal.calendar_id).length, detail: cal.description || undefined,
+        actions: [{ label: "Edit calendar", icon: <PencilIcon />, disabled: headerDisabled, onSelect: () => { setEditingCalendar(cal); setShowCalendarForm(true); } }],
+      })),
+      ...graphCalendars.map((cal): FilePickerItem => {
+        const state = graphData[cal.calendar_id];
+        const source = graphSourceOf(cal.calendar_id);
+        return {
+          id: cal.calendar_id, name: cal.name, section: "graphs", icon: <LuWorkflow />, color: cal.color,
+          detail: state?.error ?? "Computed live by the graph · read-only",
+          meta: !shownGraphs.has(cal.calendar_id) ? undefined : state?.status === "error" ? "!" : state?.status === "ok" ? state.events?.length ?? 0 : "…",
+          actions: source ? [{ label: "Open in Graph", icon: <ArrowTopRightOnSquareIcon />, onSelect: () => navigate(`/graph/${encodeURIComponent(source.graphId)}`) }] : [],
+        };
+      }),
+    ],
+    selected: shownCalendarIds,
+    onSelect: (id, { additive }) => {
+      const isGraph = graphCalendars.some((cal) => cal.calendar_id === id);
+      const shown = shownCalendarIds.includes(id);
+      if (additive) {
+        if (shown && shownCalendarIds.length <= 1) return;
+        if (isGraph) setShownGraphs((previous) => { const next = new Set(previous); if (shown) next.delete(id); else next.add(id); return next; });
+        else toggleCalendarVisibility(id);
+      } else if (isGraph) {
+        setHiddenCalendars(new Set(calendars.map((cal) => cal.calendar_id)));
+        setShownGraphs(() => new Set([id]));
+      } else {
+        setHiddenCalendars(new Set(calendars.filter((cal) => cal.calendar_id !== id).map((cal) => cal.calendar_id)));
+        setShownGraphs(() => new Set());
+      }
+    },
+    actions: [
+      { label: "New calendar", icon: <PlusIcon />, disabled: headerDisabled, onSelect: () => { setEditingCalendar(null); setShowCalendarForm(true); } },
+      ...(hiddenCalendars.size ? [{ label: `Show all calendars (${hiddenCalendars.size} hidden)`, icon: <CalendarDaysIcon />, onSelect: () => setHiddenCalendars(new Set()) }] : []),
+    ],
+  };
+  useAppHeader({
+    picker: calendarPicker,
+    menus: [
+      { label: "File", items: [
+        { name: "New event", shortcut: "Ctrl+N", disabled: headerDisabled,
+          action: () => openNewEvent(new Date()) },
+        { name: "New calendar", shortcut: "Shift+N", disabled: headerDisabled,
+          action: () => { setEditingCalendar(null); setShowCalendarForm(true); } },
+        { name: "New tag", disabled: headerDisabled,
+          action: () => { setEditingTag(null); setShowTagForm(true); } },
+        { name: "New mask", shortcut: "Ctrl+Shift+N", disabled: headerDisabled,
+          action: () => { setEditingMask(null); setShowMaskForm(true); } },
+      ] },
+      { label: "View", items: [
+        { name: showSuggestions ? "Hide task suggestions" : "Show task suggestions", disabled: headerDisabled, action: toggleSuggestions },
+        { name: "Refresh", shortcut: "R", disabled: headerDisabled, action: () => { void load(); } },
+      ] },
+    ],
+    status: { tone: loadError ? "error" : loading ? "pending" : "idle", text: loadError ?? (loading ? "Loading…" : "") },
+  });
 
   if (loading) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-white/30 text-sm">
-        Chargement…
-      </div>
-    );
+    return <LoadingView app={app} title="Planning" step="Loading calendars…" />;
   }
 
   return (
-    <div className="flex flex-1 overflow-hidden h-full">
-      {/* ── Sidebar ───────────────────────────────────────────────────────── */}
-      <aside className="w-1/4 min-w-[220px] max-w-[320px] shrink-0 flex flex-col border-r border-white/5 bg-black/20 py-4 px-3 gap-3">
-        {/* Panel tabs */}
-        <div className="flex gap-1 border border-white/10 rounded-lg overflow-hidden text-[10px]">
-          <button onClick={() => setSidePanel("calendars")}
-            className={`flex-1 py-1.5 transition-colors ${sidePanel === "calendars" ? "bg-white/10 text-white" : "text-white/30 hover:text-white/60"}`}>
-            Agendas
-          </button>
-          <button onClick={() => setSidePanel("tasks")}
-            className={`flex-1 py-1.5 transition-colors relative ${sidePanel === "tasks" ? "bg-white/10 text-white" : "text-white/30 hover:text-white/60"}`}>
-            Tâches
-            {unlockedPendingCount > 0 && (
-              <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-blue-400" />
-            )}
-          </button>
-          <button onClick={() => setSidePanel("masks")}
-            className={`flex-1 py-1.5 transition-colors ${sidePanel === "masks" ? "bg-white/10 text-white" : "text-white/30 hover:text-white/60"}`}>
-            Masks
-          </button>
-        </div>
-
-        {/* Calendars panel */}
-        {sidePanel === "calendars" && (
-          <>
-            <div className="text-xs text-white/40 uppercase tracking-widest font-semibold px-1">
-              Mes calendriers
-            </div>
-            <div className="flex flex-col gap-1">
-              {calendars.map((cal) => {
-                const hidden = hiddenCalendars.has(cal.calendar_id);
-                return (
-                  <div key={cal.calendar_id} className="flex items-center gap-2 group">
-                    <button onClick={() => toggleCalendarVisibility(cal.calendar_id)}
-                      className="flex items-center gap-2 flex-1 min-w-0 py-1 px-1 rounded-md hover:bg-white/5 transition-colors">
-                      <span className="h-2.5 w-2.5 rounded-sm shrink-0 transition-opacity"
-                        style={{ backgroundColor: cal.color, opacity: hidden ? 0.2 : 1 }} />
-                      <span className={`text-xs truncate transition-colors ${hidden ? "text-white/20" : "text-white/70"}`}>
-                        {cal.name}
-                      </span>
-                    </button>
-                    <button onClick={() => { setEditingCalendar(cal); setShowCalendarForm(true); }}
-                      className="opacity-0 group-hover:opacity-100 text-white/30 hover:text-white/70 transition-all p-0.5">
-                      <PencilIcon className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            <button onClick={() => { setEditingCalendar(null); setShowCalendarForm(true); }}
-              className="flex items-center gap-1.5 text-xs text-white/40 hover:text-white transition-colors px-1 mt-auto">
-              <PlusIcon className="h-3.5 w-3.5" />
-              Ajouter un calendrier
-            </button>
-          </>
-        )}
-
-        {/* Tasks panel */}
-        {sidePanel === "tasks" && (
-          <TaskPoolPanel
-            tasks={tasks}
-            masks={masks}
-            calendars={calendars}
-            onNewTask={() => { setEditingTask(null); setShowTaskForm(true); }}
-            onEditTask={(t) => { setEditingTask(t); setShowTaskForm(true); }}
-            onQuickStatus={handleQuickStatus}
-            onDeleteTask={deleteTaskRecord}
-            onConvertTask={handleConvertTask}
-            onDuplicateTask={handleDuplicateTask}
-            onIncrementTask={handleIncrementTask}
-          />
-        )}
-
-        {/* Masks panel */}
-        {sidePanel === "masks" && (
-          <MasksPanelContent
-            masks={masks}
-            onNewMask={() => { setEditingMask(null); setShowMaskForm(true); }}
-            onOpenMask={(mask) => { setEditingMask(mask); setShowMaskForm(true); }}
-          />
-        )}
-      </aside>
-
-      {/* ── Main area ─────────────────────────────────────────────────────── */}
-      <div className="flex flex-col flex-1 overflow-hidden">
-        {/* Header bar */}
-        <div className="flex items-center gap-3 px-5 py-3 border-b border-white/5 shrink-0">
+    <div className="flex h-full flex-1 flex-col overflow-hidden">
+      {/* Header bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-white/5 px-3 py-1.5 ">
+        <div className="flex min-w-0 flex-auto items-center gap-2 xl:gap-3">
+          <h1 className="mr-1 hidden shrink-0 text-base font-semibold text-white xl:block">
+            Planning
+          </h1>
           <button onClick={goToday}
-            className="px-3 py-1 text-xs rounded-lg border border-white/10 text-white/60 hover:text-white hover:border-white/20 transition-all">
-            Aujourd'hui
+            className="shrink-0 px-3 py-1 text-xs rounded-lg border border-white/10 text-white/60 hover:text-white hover:border-white/20 transition-all">
+            Today
           </button>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button onClick={prev} className="p-1 rounded hover:bg-white/5 text-white/50 hover:text-white transition-all">
               <ChevronLeftIcon className="h-4 w-4" />
             </button>
@@ -3053,53 +2061,106 @@ export default function CalendarPage() {
               <ChevronRightIcon className="h-4 w-4" />
             </button>
           </div>
-          <h1 className="text-sm font-semibold text-white min-w-0 truncate">
-            {formatViewTitle(view, viewDate)}
-          </h1>
-          <div className="flex-1" />
-
-          {/* Ghost legend */}
-          {ghosts.length > 0 && (
-            <div className="flex items-center gap-1.5 text-[10px] text-white/30">
-              <div className="h-2 w-2 rounded-sm bg-blue-400/30 border border-blue-400/50" />
-              {ghosts.length} placement{ghosts.length > 1 ? "s" : ""} suggéré{ghosts.length > 1 ? "s" : ""}
-            </div>
-          )}
-
-          {/* View switcher */}
-          <div className="flex items-center border border-white/10 rounded-lg overflow-hidden text-xs shrink-0">
-            {(["day", "week", "month"] as CalendarView[]).map((v) => (
-              <button key={v} onClick={() => { setView(v); localStorage.setItem("calendar_view", v); }}
-                className={`px-3 py-1.5 transition-colors border-r border-white/10 last:border-r-0 ${
-                  view === v ? "bg-white/10 text-white" : "text-white/40 hover:text-white/70 hover:bg-white/5"
-                }`}>
-                {v === "day" ? "Jour" : v === "week" ? "Semaine" : "Mois"}
-              </button>
-            ))}
-          </div>
-
-          {/* Main CTA */}
-          {calendars.length === 0 ? (
+          <h2 className="flex min-w-0">
+            <DateTitlePicker label={view === "month" ? "Choose a month" : view === "week" ? "Choose a week" : "Choose a day"}
+              title={formatViewTitle(view, viewDate)} period={view} value={toLocalDateStr(viewDate)}
+              onChange={(date) => setViewDate(parseLocal(date) ?? new Date())} />
+          </h2>
+        </div>
+        <div className="flex min-w-0 flex-auto items-center gap-2 xl:justify-end xl:gap-3">
+          <PlanningSearch events={[...events, ...graphEvents]} tasks={tasks} ghosts={taskPlacements(events, ghosts)} calendars={[...calendars, ...graphCalendars]} tags={tags}
+            hiddenCalendars={hiddenCalendars} selectedTagIds={selectedTagIds} disabled={headerDisabled} onOpen={openSearchResult}
+            className="min-w-32 flex-1 xl:max-w-60" />
+          <SegmentedControl<CalendarView> label="Calendar period" hideLabel
+            className="shrink-0" value={view} onChange={(nextView) => {
+              setView(nextView);
+              localStorage.setItem("calendar_view", nextView);
+            }} options={[
+              { value: "day", label: "Day" },
+              { value: "week", label: "Week" },
+              { value: "month", label: "Month" },
+            ]} />
+          {!loaded && !loadError ? <Skeleton className="h-7 w-20 shrink-0" /> : calendars.length === 0 ? (
             <button onClick={() => { setEditingCalendar(null); setShowCalendarForm(true); }}
+              aria-keyshortcuts="Shift+N" title="Create calendar — Shift+N"
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-white hover:bg-white/90 text-neutral-900 font-medium transition-all shrink-0">
-              <PlusIcon className="h-3.5 w-3.5" />
-              Créer un calendrier
+              <ShortcutKey>Shift+N</ShortcutKey>
+              Create calendar
             </button>
           ) : (
-            <div className="flex items-center gap-2 shrink-0">
-              <button onClick={() => { setEditingTask(null); setShowTaskForm(true); }}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-white/10 hover:bg-white/20 text-white/70 hover:text-white font-medium transition-all">
-                <PlusIcon className="h-3.5 w-3.5" />
-                Nouvelle tâche
-              </button>
-              <button onClick={() => openNewEvent(new Date())}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-white hover:bg-white/90 text-neutral-900 font-medium transition-all">
-                <PlusIcon className="h-3.5 w-3.5" />
-                Nouvel événement
-              </button>
-            </div>
+            <Button className="shrink-0" disabled={headerDisabled} aria-keyshortcuts="Control+N" title="New event — Ctrl+N" onClick={() => openNewEvent(new Date())}>
+              <PlusIcon className="h-3.5 w-3.5" />New event
+            </Button>
           )}
         </div>
+      </div>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* ── Sidebar ───────────────────────────────────────────────────────── */}
+      <aside className="flex w-64 min-h-0 min-w-0 max-w-[280px] shrink-0 flex-col border-r border-white/5 bg-black/20 px-2 pb-4 pt-3 gap-3">
+          <ScrollArea label="Manage tags and masks" className="flex-1" contentClassName="flex flex-col gap-5">
+            <section>
+              <div className="mb-2 flex items-center justify-between px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-widest text-white/40">Tags</h2>
+                <button type="button" disabled={headerDisabled} aria-label="Add tag"
+                  onClick={() => { setEditingTag(null); setShowTagForm(true); }} className="text-white/40 hover:text-white disabled:opacity-40">
+                  <PlusIcon className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex flex-col gap-1">
+              {!loaded && !loadError && <Skeleton className="h-5 w-full" />}
+              {tags.length === 0 && (loaded || loadError) && <p className="px-1 text-xs text-white/30">No tags yet.</p>}
+              {tags.map((tag) => (
+                <div key={tag.tag_id} className="flex items-center gap-2">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1 py-1 text-xs text-white/70 hover:bg-white/5">
+                    <input type="checkbox" checked={selectedTagIds.includes(tag.tag_id)}
+                      onChange={(event) => setSelectedTagIds((previous) => event.target.checked
+                        ? [...previous, tag.tag_id] : previous.filter((id) => id !== tag.tag_id))}
+                      className="accent-white" />
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: tag.color }} />
+                    <span className="truncate">{tag.name}</span>
+                  </label>
+                  <button type="button" aria-label={`Edit tag ${tag.name}`}
+                    onClick={() => { setEditingTag(tag); setShowTagForm(true); }}
+                    className="p-1 text-white/40 hover:text-white">
+                    <PencilIcon className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+              </div>
+            </section>
+            <section>
+              <div className="mb-2 flex items-center justify-between px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-widest text-white/40">Masks</h2>
+                <button type="button" disabled={headerDisabled} aria-label="Add mask"
+                  onClick={() => { setEditingMask(null); setShowMaskForm(true); }} className="text-white/40 hover:text-white disabled:opacity-40">
+                  <PlusIcon className="h-4 w-4" />
+                </button>
+              </div>
+              <MasksPanelContent masks={masks} onOpenMask={(mask) => { setEditingMask(mask); setShowMaskForm(true); }} />
+            </section>
+          </ScrollArea>
+      </aside>
+
+      {/* ── Main area ─────────────────────────────────────────────────────── */}
+      <div ref={viewRef} className="flex min-w-0 flex-col flex-1 overflow-hidden">
+        {loadError && <div role="alert" className="flex items-center justify-between gap-3 bg-red-500/10 px-5 py-2 text-sm text-red-300">
+          <span>{loadError}</span><button type="button" onClick={() => { void load(); }} className="shrink-0 underline">Retry</button>
+        </div>}
+        {selectedTagIds.length > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/5 px-5 py-2 text-xs text-white/60">
+            <span>Events matching all tags:</span>
+            {tags.filter((tag) => selectedTagIds.includes(tag.tag_id)).map((tag) => (
+              <button key={tag.tag_id} type="button" aria-label={`Remove tag filter ${tag.name}`}
+                onClick={() => setSelectedTagIds((previous) => previous.filter((id) => id !== tag.tag_id))}
+                className="flex max-w-[180px] items-center gap-1 rounded border border-white/10 px-2 py-1 hover:bg-white/5">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: tag.color }} />
+                <span className="truncate">{tag.name}</span>
+                <XMarkIcon className="h-3 w-3 shrink-0" />
+              </button>
+            ))}
+            <button type="button" onClick={() => setSelectedTagIds([])} className="underline hover:text-white">Clear tag filters</button>
+          </div>
+        )}
 
         {/* Month view */}
         {view === "month" && (
@@ -3137,7 +2198,7 @@ export default function CalendarPage() {
                   })),
                 ].sort((left, right) => left.start - right.start);
                 return (
-                  <div key={i}
+                  <div key={i} data-day={toLocalDateStr(day)}
                     className={`border-b border-r border-white/5 p-1 flex flex-col min-h-0 cursor-pointer group transition-colors ${
                       isCurrentMonth ? "bg-transparent hover:bg-white/[0.02]" : "bg-black/10"
                     }`}
@@ -3170,7 +2231,7 @@ export default function CalendarPage() {
                           const calendar = calendarMap[event.calendar_id];
                           const color = event.color ?? calendar?.color ?? "#64748b";
                           return (
-                            <button key={event.occurrence_id ?? event.event_id}
+                            <button key={event.occurrence_id ?? event.event_id} data-event-key={event.occurrence_id ?? event.event_id}
                               onClick={(clickEvent) => { clickEvent.stopPropagation(); detailAnchorRef.current = clickEvent.currentTarget as HTMLElement; setDetailEvent(event); }}
                               onDoubleClick={(clickEvent) => { clickEvent.stopPropagation(); openEditEvent(event); }}
                               className="w-full text-left px-1 py-0.5 rounded text-[10px] leading-tight truncate font-medium transition-opacity hover:opacity-80"
@@ -3185,11 +2246,11 @@ export default function CalendarPage() {
                           const color = task.color ?? (task.calendar_id ? calendarMap[task.calendar_id]?.color : null) ?? "#64748b";
                           return (
                             <button key={`completed-${task.task_id}`} type="button"
-                              onClick={(clickEvent) => { clickEvent.stopPropagation(); setEditingTask(task); setShowTaskForm(true); }}
-                              onDoubleClick={(clickEvent) => { clickEvent.stopPropagation(); setEditingTask(task); setShowTaskForm(true); }}
+                              onClick={(clickEvent) => { clickEvent.stopPropagation(); setEditingTask(task); }}
+                              onDoubleClick={(clickEvent) => { clickEvent.stopPropagation(); setEditingTask(task); }}
                               className="flex w-full items-center gap-1 rounded border px-1 py-0.5 text-left text-[10px] font-medium leading-tight"
                               style={{ color, borderColor: color + "66", backgroundColor: color + "26" }}
-                              title={`Terminée · ${formatTime(task.started_at!)}–${formatTime(task.completed_at!)}`}>
+                              title={`Completed · ${formatTime(task.started_at!)}–${formatTime(task.completed_at!)}`}>
                               <CheckCircleSolidIcon className="h-3 w-3 shrink-0 text-green-400" />
                               <span className="shrink-0">{formatTime(task.started_at!)}</span>
                               <span className="truncate">{task.title}</span>
@@ -3202,10 +2263,10 @@ export default function CalendarPage() {
                         const color = ghost.task.color ?? (ghost.task.calendar_id ? calendarMap[ghost.task.calendar_id]?.color : null) ?? "#94a3b8";
                         return (
                           <button key={`${ghost.task_id}-${ghost.suggested_start}`} type="button"
-                            onDoubleClick={(clickEvent) => { clickEvent.stopPropagation(); setEditingTask(ghost.task); setShowTaskForm(true); }}
+                            onDoubleClick={(clickEvent) => { clickEvent.stopPropagation(); setEditingTask(ghost.task); }}
                             className={`flex w-full items-center gap-1 rounded border px-1 py-0.5 text-[10px] leading-tight ${inProgress ? "" : "border-dashed"}`}
                             style={{ color, borderColor: color + "66", backgroundColor: color + (inProgress ? "26" : "0d") }}
-                            title={`${inProgress ? "En cours" : "Suggestion"}: ${ghost.task.title} (${formatTime(ghost.suggested_start)}–${formatTime(ghost.suggested_end)})`}>
+                            title={`${inProgress ? "In progress" : "Suggestion"}: ${ghost.task.title} (${formatTime(ghost.suggested_start)}–${formatTime(ghost.suggested_end)})`}>
                             {inProgress && <ArrowPathIcon className="h-3 w-3 shrink-0" />}
                             <span className="truncate">{inProgress ? "" : "~"}{formatTime(ghost.suggested_start)} {ghost.task.title}</span>
                           </button>
@@ -3234,16 +2295,53 @@ export default function CalendarPage() {
             onClickSlot={openNewEvent}
             onClickEvent={handleClickEvent}
             onEditEvent={openEditEvent}
-            ghosts={ghosts}
+            ghosts={shownGhosts}
             tasks={tasks}
             completedTasks={completedTasks}
-            onClickTask={(task) => { setEditingTask(task); setShowTaskForm(true); }}
+            onClickTask={(task) => { setEditingTask(task); }}
             allEvents={events}
           />
         )}
       </div>
+      {showEventForm && (
+        <EventFormModal
+          initial={editingEvent ?? undefined}
+          defaultDate={newEventDate ?? undefined}
+          calendars={editingEvent && isGraphEvent(editingEvent) ? [calendarMap[editingEvent.calendar_id]].filter(Boolean) : calendars}
+          live={!!editingEvent && isGraphEvent(editingEvent)}
+          tags={tags}
+          defaultCalendarId={calendars[0]?.calendar_id}
+          onSave={handleSaveEvent}
+          onDelete={editingEvent ? () => handleDeleteEvent(editingEvent.event_id) : undefined}
+          onClose={() => { setShowEventForm(false); setEditingEvent(null); setNewEventDate(null); }}
+        />
+      )}
+      {editingTask && (
+        <TaskForm
+          initial={editingTask}
+          tasks={tasks}
+          masks={masks}
+          calendars={calendars}
+          events={events}
+          onSave={handleSaveTask}
+          onDelete={handleDeleteTask}
+          onClose={() => setEditingTask(null)}
+          onOpenCard={tasksAppEnabled ? () => navigate(`/tasks?card=${encodeURIComponent(editingTask.task_id)}`) : undefined}
+        />
+      )}
+      </div>
 
       {/* ── Modals ────────────────────────────────────────────────────────── */}
+
+      {showTagForm && (
+        <CalendarFormModal
+          kind="tag"
+          initial={editingTag ?? undefined}
+          onSave={handleSaveTag}
+          onDelete={editingTag ? handleDeleteTag : undefined}
+          onClose={() => { setShowTagForm(false); setEditingTag(null); }}
+        />
+      )}
 
       {showCalendarForm && (
         <CalendarFormModal
@@ -3251,31 +2349,6 @@ export default function CalendarPage() {
           onSave={handleSaveCalendar}
           onDelete={editingCalendar ? handleDeleteCalendar : undefined}
           onClose={() => { setShowCalendarForm(false); setEditingCalendar(null); }}
-        />
-      )}
-
-      {showEventForm && (
-        <EventFormModal
-          initial={editingEvent ?? undefined}
-          defaultDate={newEventDate ?? undefined}
-          calendars={calendars}
-          defaultCalendarId={calendars[0]?.calendar_id}
-          onSave={handleSaveEvent}
-          onDelete={editingEvent ? () => handleDeleteEvent(editingEvent.event_id) : undefined}
-          onClose={() => { setShowEventForm(false); setEditingEvent(null); setNewEventDate(null); }}
-        />
-      )}
-
-      {showTaskForm && (
-        <TaskFormModal
-          initial={editingTask ?? undefined}
-          tasks={tasks}
-          masks={masks}
-          calendars={calendars}
-          events={events}
-          onSave={handleSaveTask}
-          onDelete={editingTask ? handleDeleteTask : undefined}
-          onClose={() => { setShowTaskForm(false); setEditingTask(null); }}
         />
       )}
 
@@ -3292,11 +2365,26 @@ export default function CalendarPage() {
       {detailEvent && (
         <EventDetail
           event={detailEvent}
+          tags={tags}
           calendar={calendarMap[detailEvent.calendar_id]}
           anchorRef={detailAnchorRef}
           onEdit={() => openEditEvent(detailEvent)}
           onDelete={() => handleDeleteEvent(detailEvent.event_id)}
           onClose={() => setDetailEvent(null)}
+          onOpenCard={tasksAppEnabled && detailEvent.task_id && tasks.some((task) => task.task_id === detailEvent.task_id)
+            ? () => navigate(`/tasks?card=${encodeURIComponent(detailEvent.task_id!)}`) : undefined}
+          onOpenGraph={isGraphEvent(detailEvent) ? () => {
+            const source = graphSourceOf(detailEvent.calendar_id);
+            if (source) navigate(`/graph/${encodeURIComponent(source.graphId)}`);
+          } : undefined}
+          readOnly={isGraphEvent(detailEvent) && graphSourceOf(detailEvent.calendar_id)?.readOnly !== false}
+          onRevert={isGraphEvent(detailEvent) && graphSourceOf(detailEvent.calendar_id)?.readOnly === false
+            && graphData[detailEvent.calendar_id]?.overridden?.has(detailEvent.event_id) ? () => {
+              const source = graphSourceOf(detailEvent.calendar_id)!;
+              void resetGraphRecord(source.graphId, source.nodeId, graphEventKey(detailEvent.event_id))
+                .then(() => { refreshGraphCalendar(detailEvent.calendar_id); setDetailEvent(null); })
+                .catch(() => undefined);
+            } : undefined}
         />
       )}
     </div>

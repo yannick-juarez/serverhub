@@ -11,7 +11,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { randomUUID } from 'crypto';
+import { newId } from './ids';
 import bcrypt from 'bcryptjs';
 import { config } from '../../config/env';
 import {
@@ -93,6 +93,9 @@ export type StoredWorkspaceChannel = {
   workspace_id: string;
   name: string;
   description: string;
+  color?: string | null;
+  visibility?: 'public' | 'private';
+  member_user_ids?: string[];
   read_state: StoredConversationReadState[];
   created_at: string;
   updated_at: string;
@@ -112,6 +115,7 @@ export type StoredGroupConversation = {
   workspace_id: string;
   name: string;
   description: string;
+  color?: string | null;
   member_user_ids: string[];
   created_by_user_id: string;
   read_state: StoredConversationReadState[];
@@ -132,6 +136,7 @@ export type StoredWorkspaceMessage = {
 
 export type StoredCalendar = {
   calendar_id: string;
+  environment_id?: string | null;
   name: string;
   color: string;
   description: string | null;
@@ -139,9 +144,19 @@ export type StoredCalendar = {
   updated_at: string;
 };
 
+export type StoredCalendarTag = {
+  tag_id: string;
+  environment_id?: string | null;
+  name: string;
+  color: string;
+  created_at: string;
+  updated_at: string;
+};
+
 export type StoredCalendarEvent = {
   event_id: string;
   calendar_id: string;
+  tag_ids: string[];
   color: string | null;
   title: string;
   description: string | null;
@@ -156,6 +171,8 @@ export type StoredCalendarEvent = {
   recurrence_start: string | null;
   recurrence_end: string | null;
   recurrence_timezone: string | null;
+  /** Task this event was generated from (Planning, Generate from tasks). */
+  task_id?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -184,6 +201,8 @@ export type MaskDateRange = {
 
 export type StoredMask = {
   mask_id: string;
+  /** Owning environment for custom masks; native masks are shared by every environment. */
+  environment_id?: string | null;
   name: string;
   /** 'native' = built-in preset, 'custom' = user-defined */
   type: 'native' | 'custom';
@@ -198,8 +217,15 @@ export type StoredMask = {
 export type TaskStatus = 'todo' | 'in_progress' | 'done' | 'failed';
 export type TaskType = 'fixed' | 'dynamic';
 
+export type TaskChecklist = {
+  id: string;
+  name: string;
+  items: { id: string; text: string; done: boolean }[];
+};
+
 export type StoredTask = {
   task_id: string;
+  environment_id?: string | null;
   calendar_id: string | null;
   color: string | null;
   title: string;
@@ -234,6 +260,17 @@ export type StoredTask = {
   recurrence_end: string | null;        // local date, "YYYY-MM-DD"
   recurrence_timezone: string | null;   // IANA timezone, e.g. "Europe/Paris"
 
+  // Card fields, managed by the Tasks app. Without a board, the task is not on any board yet.
+  board_id?: string | null;
+  list_id?: string | null;
+  /** Order inside its list, ascending. */
+  position?: number;
+  label_ids?: string[];
+  assignee_ids?: string[];
+  checklists?: TaskChecklist[];
+  /** Archived cards leave the board and Planning, and can be restored. */
+  archived_at?: string | null;
+
   created_at: string;
   updated_at: string;
 };
@@ -257,6 +294,7 @@ export type StorageData = {
   };
   calendar: {
     calendars: StoredCalendar[];
+    tags: StoredCalendarTag[];
     events: StoredCalendarEvent[];
     tasks: StoredTask[];
     masks: StoredMask[];
@@ -277,27 +315,30 @@ const NATIVE_MASKS: StoredMask[] = (() => {
     { mask_id: 'native-afternoon', name: 'Après-midi', type: 'native', slots: [0,1,2,3,4,5,6].map(day => ({ day, start: '14:00', end: '19:00' })), operations: [], created_at: now, updated_at: now },
     { mask_id: 'native-dinner',    name: 'Dîner',      type: 'native', slots: [0,1,2,3,4,5,6].map(day => ({ day, start: '19:00', end: '21:00' })), operations: [], created_at: now, updated_at: now },
     { mask_id: 'native-evening',   name: 'Soirée',     type: 'native', slots: [0,1,2,3,4,5,6].map(day => ({ day, start: '21:00', end: '23:00' })), operations: [], created_at: now, updated_at: now },
+    { mask_id: 'native-night',     name: 'Nuit',       type: 'native', slots: [0,1,2,3,4,5,6].map(day => ({ day, start: '00:00', end: '06:00' })), operations: [], created_at: now, updated_at: now },
     { mask_id: 'native-day',       name: 'Journée',    type: 'native', slots: [0,1,2,3,4,5,6].map(day => ({ day, start: '08:00', end: '20:00' })), operations: [], created_at: now, updated_at: now },
     { mask_id: 'native-week',      name: 'Semaine',    type: 'native', slots: [1,2,3,4,5].map(day => ({ day, start: '08:00', end: '20:00' })),     operations: [], created_at: now, updated_at: now },
     { mask_id: 'native-weekend',   name: 'Week-end',   type: 'native', slots: [0,6].map(day => ({ day, start: '08:00', end: '22:00' })),           operations: [], created_at: now, updated_at: now },
   ];
 })();
 
+export const DEFAULT_ENVIRONMENT_ID = 'default';
+
 function defaultStorage(): StorageData {
   const now = nowIso();
-  const workspaceId = 'demo';
+  const workspaceId = DEFAULT_ENVIRONMENT_ID;
   const adminPasswordHash = config.admin.password.startsWith('$2')
     ? config.admin.password
     : bcrypt.hashSync(config.admin.password, 10);
-  const adminUserId = randomUUID();
-  const generalChannelId = randomUUID();
-  const incidentsChannelId = randomUUID();
+  const adminUserId = newId();
+  const generalChannelId = newId();
+  const incidentsChannelId = newId();
 
   return {
     connections: {
       db: [
         {
-          db_id: randomUUID(),
+          db_id: newId(),
           name: 'MySQL Local',
           engine: 'mysql',
           host: config.mysql.host,
@@ -309,7 +350,7 @@ function defaultStorage(): StorageData {
           updated_at: now,
         },
         {
-          db_id: randomUUID(),
+          db_id: newId(),
           name: 'PostgreSQL Local',
           engine: 'postgresql',
           host: config.pg.host,
@@ -327,7 +368,6 @@ function defaultStorage(): StorageData {
     preferences: {
       theme: 'dark',
       locale: 'fr',
-      filesRoot: config.filesRoot,
       databasePage: { leftPanelTab: 'tables' },
     },
     users: [
@@ -371,7 +411,7 @@ function defaultStorage(): StorageData {
       groups: [],
       items: [
         {
-          message_id: randomUUID(),
+          message_id: newId(),
           workspace_id: workspaceId,
           conversation_type: 'channel',
           conversation_id: generalChannelId,
@@ -381,7 +421,7 @@ function defaultStorage(): StorageData {
           updated_at: now,
         },
         {
-          message_id: randomUUID(),
+          message_id: newId(),
           workspace_id: workspaceId,
           conversation_type: 'channel',
           conversation_id: incidentsChannelId,
@@ -395,7 +435,8 @@ function defaultStorage(): StorageData {
     calendar: {
       calendars: [
         {
-          calendar_id: randomUUID(),
+          calendar_id: newId(),
+          environment_id: workspaceId,
           name: 'Personnel',
           color: '#3b82f6',
           description: null,
@@ -403,7 +444,8 @@ function defaultStorage(): StorageData {
           updated_at: now,
         },
         {
-          calendar_id: randomUUID(),
+          calendar_id: newId(),
+          environment_id: workspaceId,
           name: 'Travail',
           color: '#22c55e',
           description: null,
@@ -411,6 +453,7 @@ function defaultStorage(): StorageData {
           updated_at: now,
         },
       ],
+      tags: [],
       events: [],
       tasks: [],
       masks: NATIVE_MASKS,
@@ -480,7 +523,6 @@ function tryMigrateJson(): StorageData | null {
       connections: data.connections ?? { db: [], ssh: [] },
       requests: data.requests ?? { folders: [], items: [] },
       preferences: {
-        filesRoot: config.filesRoot,
         ...(data.preferences as PlatformPreferences),
       },
       users: (data.users ?? []).map((u) => ({
@@ -494,7 +536,8 @@ function tryMigrateJson(): StorageData | null {
       messages,
       calendar: {
         calendars: data.calendar?.calendars ?? [],
-        events: data.calendar?.events ?? [],
+        tags: data.calendar?.tags ?? [],
+        events: (data.calendar?.events ?? []).map((event) => ({ ...event, tag_ids: event.tag_ids ?? [] })),
         tasks: data.calendar?.tasks ?? [],
         masks: data.calendar?.masks ?? [],
       },
@@ -520,12 +563,20 @@ function ensureSeed(): void {
     const data = readStorageSync(db);
     const existingIds = new Set(data.calendar.masks.map(m => m.mask_id));
     const missing = NATIVE_MASKS.filter(m => !existingIds.has(m.mask_id));
-    if (missing.length > 0) {
+    const nativeNight = NATIVE_MASKS.find(m => m.mask_id === 'native-night');
+    let nightUpdated = false;
+    const masks = data.calendar.masks.map(mask => {
+      if (mask.mask_id !== 'native-night' || !nativeNight
+        || JSON.stringify(mask.slots) === JSON.stringify(nativeNight.slots)) return mask;
+      nightUpdated = true;
+      return { ...mask, slots: nativeNight.slots, updated_at: nowIso() };
+    });
+    if (missing.length > 0 || nightUpdated) {
       writeStorageSync(db, {
         ...data,
-        calendar: { ...data.calendar, masks: [...missing, ...data.calendar.masks] },
+        calendar: { ...data.calendar, masks: [...missing, ...masks] },
       });
-      console.log(`[storage] Injected ${missing.length} native mask(s)`);
+      console.log(`[storage] Synchronized native masks (${missing.length} added${nightUpdated ? ', night hours updated' : ''})`);
     }
     return;
   }
@@ -536,6 +587,11 @@ function ensureSeed(): void {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+/** Synchronously makes sure the core tables are seeded (used by modules that query SQLite directly). */
+export function ensureStorageReady(): void {
+  ensureSeed();
+}
+
 export async function readStorage(): Promise<StorageData> {
   ensureSeed();
   return readStorageSync(getDb());
@@ -545,11 +601,24 @@ export async function writeStorage(next: StorageData): Promise<void> {
   writeStorageSync(getDb(), next);
 }
 
-export async function updateStorage(
+/** Each update reads everything and writes it back: they take turns, or the slower one would undo the other. */
+let updates: Promise<unknown> = Promise.resolve();
+
+export function updateStorage(
   updater: (current: StorageData) => StorageData | Promise<StorageData>,
+  afterWrite?: (db: ReturnType<typeof getDb>) => void,
+): Promise<StorageData> {
+  const update = updates.then(() => applyUpdate(updater, afterWrite));
+  updates = update.catch(() => undefined);
+  return update;
+}
+
+async function applyUpdate(
+  updater: (current: StorageData) => StorageData | Promise<StorageData>,
+  afterWrite?: (db: ReturnType<typeof getDb>) => void,
 ): Promise<StorageData> {
   const current = await readStorage();
   const next = await updater(current);
-  await writeStorage(next);
+  writeStorageSync(getDb(), next, afterWrite);
   return next;
 }

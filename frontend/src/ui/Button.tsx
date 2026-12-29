@@ -7,9 +7,10 @@ type ButtonProps = ComponentPropsWithRef<"button"> & {
 };
 
 const variantClasses = {
-  primary: "border-white bg-white text-black enabled:hover:bg-white/90 [&_svg]:text-emerald-700",
-  secondary: "border-white/15 bg-white/5 text-slate-200 enabled:hover:bg-white/10",
-  destructive: "border-red-300/30 bg-red-500/10 text-red-200 enabled:hover:bg-red-500/20",
+  /** Tighter icon spacing and a heavier stroke so a leading icon reads as part of the label. */
+  primary: "gap-1.5 has-[>svg:first-child]:pl-2 border-white bg-white text-black enabled:hover:bg-white/90 [&_svg]:text-emerald-700 [&_svg]:stroke-[2.25]",
+  secondary: "gap-2 border-white/15 bg-white/5 text-gray-200 enabled:hover:bg-white/10",
+  destructive: "gap-2 border-red-300/30 bg-red-500/10 text-red-200 enabled:hover:bg-red-500/20",
 };
 
 const sizeClasses = {
@@ -33,7 +34,7 @@ export default function Button({
       type={type}
       disabled={disabled || loading}
       aria-busy={loading || props["aria-busy"]}
-      className={`inline-flex items-center justify-center gap-2 rounded-lg border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-50 ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
+      className={`inline-flex items-center justify-center rounded-lg border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-50 ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
     >
       {loading && (
         <span

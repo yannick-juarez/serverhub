@@ -3,13 +3,15 @@ import type { AppManifest } from '../types';
 
 export const app: AppManifest = {
   id: 'monitoring',
-  to: '/monitoring',
+  // A Settings sub-app ("Monitoring" in the Settings toolbar), out of the dock; /monitoring redirects here.
+  to: '/settings/monitoring',
   icon: <FaServer className="h-4 w-4" />,
   label: 'Monitoring',
   title: 'MONITORING',
+  description: 'Server health, services and logs',
   menus: [],
   showInFooter: false,
-  showInSideDock: true,
+  showInSideDock: false,
   color: {
     border: 'border-green-500/70',
     background: 'bg-green-500/40',

@@ -8,21 +8,23 @@ import {
   listEvents,
   updateCalendar,
   updateEvent,
-  listTasks,
-  createTask,
-  updateTask,
-  deleteTask,
   listMasks,
   createMask,
   updateMask,
   deleteMask,
-  computeGhostPlacements,
+  listTags,
+  createTag,
+  updateTag,
+  deleteTag,
 } from './calendar.service';
+import { computeGhostPlacements } from './scheduler';
+import { applyPlan, previewPlan } from './plan.service';
+import { environmentIdOf } from '../../middleware/environment';
 
 // ─── Calendars ────────────────────────────────────────────────────────────────
 
-export async function handleListCalendars(_req: Request, res: Response): Promise<void> {
-  const data = await listCalendars();
+export async function handleListCalendars(req: Request, res: Response): Promise<void> {
+  const data = await listCalendars(environmentIdOf(req));
   res.json({ success: true, data });
 }
 
@@ -38,7 +40,7 @@ export async function handleCreateCalendar(req: Request, res: Response): Promise
     return;
   }
 
-  const created = await createCalendar({ name, color, description: description ?? null });
+  const created = await createCalendar({ name, color, description: description ?? null }, environmentIdOf(req));
   res.status(201).json({ success: true, data: created });
 }
 
@@ -50,24 +52,46 @@ export async function handleUpdateCalendar(req: Request, res: Response): Promise
     description?: string | null;
   };
 
-  const updated = await updateCalendar(calendarId, { name, color, description });
+  const updated = await updateCalendar(calendarId, { name, color, description }, environmentIdOf(req));
   res.json({ success: true, data: updated });
 }
 
 export async function handleDeleteCalendar(req: Request, res: Response): Promise<void> {
   const { calendarId } = req.params;
-  await deleteCalendar(calendarId);
+  await deleteCalendar(calendarId, environmentIdOf(req));
   res.json({ success: true, message: 'Calendar deleted' });
 }
 
 // ─── Events ───────────────────────────────────────────────────────────────────
 
-export async function handleListEvents(_req: Request, res: Response): Promise<void> {
-  const data = await listEvents();
+export async function handleListEvents(req: Request, res: Response): Promise<void> {
+  const data = await listEvents(environmentIdOf(req));
   res.json({ success: true, data });
 }
 
+export async function handleListTags(req: Request, res: Response): Promise<void> {
+  res.json({ success: true, data: await listTags(environmentIdOf(req)) });
+}
+
+export async function handleCreateTag(req: Request, res: Response): Promise<void> {
+  const { name, color } = req.body as { name: string; color: string };
+  const data = await createTag({ name, color }, environmentIdOf(req));
+  res.status(201).json({ success: true, data });
+}
+
+export async function handleUpdateTag(req: Request, res: Response): Promise<void> {
+  const { name, color } = req.body as { name?: string; color?: string };
+  const data = await updateTag(req.params.tagId, { name, color }, environmentIdOf(req));
+  res.json({ success: true, data });
+}
+
+export async function handleDeleteTag(req: Request, res: Response): Promise<void> {
+  await deleteTag(req.params.tagId, environmentIdOf(req));
+  res.json({ success: true, message: 'Tag deleted' });
+}
+
 export async function handleCreateEvent(req: Request, res: Response): Promise<void> {
+  const { tag_ids } = req.body as { tag_ids?: string[] };
   const { calendar_id, color, title, description, location, location_lat, location_lon, all_day, allows_overlap, start_at, end_at, recurrence_days, recurrence_start, recurrence_end, recurrence_timezone } = req.body as {
     calendar_id?: string;
     color?: string | null;
@@ -93,6 +117,7 @@ export async function handleCreateEvent(req: Request, res: Response): Promise<vo
 
   const created = await createEvent({
     calendar_id,
+    tag_ids,
     color: color ?? null,
     title,
     description: description ?? null,
@@ -109,12 +134,13 @@ export async function handleCreateEvent(req: Request, res: Response): Promise<vo
     recurrence_start: recurrence_start ?? null,
     recurrence_end: recurrence_end ?? null,
     recurrence_timezone: recurrence_timezone ?? null,
-  });
+  }, environmentIdOf(req));
 
   res.status(201).json({ success: true, data: created });
 }
 
 export async function handleUpdateEvent(req: Request, res: Response): Promise<void> {
+  const { tag_ids } = req.body as { tag_ids?: string[] };
   const { eventId } = req.params;
   const { calendar_id, color, title, description, location, location_lat, location_lon, all_day, allows_overlap, start_at, end_at } = req.body as {
     calendar_id?: string;
@@ -138,96 +164,81 @@ export async function handleUpdateEvent(req: Request, res: Response): Promise<vo
   };
   const updated = await updateEvent(eventId, {
     calendar_id, color, title, description, location, location_lat, location_lon, all_day, allows_overlap, start_at, end_at,
+    tag_ids,
     recurrence_days, recurrence_start, recurrence_end, recurrence_timezone,
-  });
+  }, environmentIdOf(req));
   res.json({ success: true, data: updated });
 }
 
 export async function handleDeleteEvent(req: Request, res: Response): Promise<void> {
   const { eventId } = req.params;
-  await deleteEvent(eventId);
+  await deleteEvent(eventId, environmentIdOf(req));
   res.json({ success: true, message: 'Event deleted' });
 }
 
-// ─── Tasks ────────────────────────────────────────────────────────────────────
-
-export async function handleListTasks(_req: Request, res: Response): Promise<void> {
-  const data = await listTasks();
-  res.json({ success: true, data });
-}
-
-export async function handleCreateTask(req: Request, res: Response): Promise<void> {
-  const body = req.body as Record<string, unknown>;
-  const { title } = body;
-
-  if (!title) {
-    res.status(400).json({ success: false, error: 'Missing required field: title' });
-    return;
-  }
-
-  const created = await createTask({
-    calendar_id: (body.calendar_id as string) ?? null,
-    color: (body.color as string) ?? null,
-    title: title as string,
-    notes: (body.notes as string) ?? null,
-    location: (body.location as string) ?? null,
-    location_lat: (body.location_lat as number) ?? null,
-    location_lon: (body.location_lon as number) ?? null,
-    type: 'dynamic',
-    status: (body.status as 'todo' | 'in_progress' | 'done' | 'failed') ?? 'todo',
-    started_at: null,
-    completed_at: null,
-    start_at: (body.start_at as string) ?? null,
-    end_at: (body.end_at as string) ?? null,
-    all_day: (body.all_day as boolean) ?? false,
-    allows_overlap: (body.allows_overlap as boolean) ?? false,
-    duration_minutes: (body.duration_minutes as number) ?? null,
-    deadline: (body.deadline as string) ?? null,
-    deadline_event_id: (body.deadline_event_id as string) ?? null,
-    mask_id: (body.mask_id as string) ?? null,
-    dependencies: (body.dependencies as string[]) ?? [],
-    dependency_event_ids: (body.dependency_event_ids as string[]) ?? [],
-    priority: (body.priority as number) ?? 0,
-    target_count: typeof body.target_count === 'number' && body.target_count > 0
-      ? Math.floor(body.target_count)
-      : null,
-    current_count: typeof body.target_count === 'number' && body.target_count > 0
-      ? Math.max(0, Math.min(Math.floor(body.current_count as number) || 0, Math.floor(body.target_count)))
-      : null,
-    recurrence_days: Array.isArray(body.recurrence_days)
-      ? (body.recurrence_days as number[]).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
-      : [],
-    recurrence_time: (body.recurrence_time as string) ?? null,
-    recurrence_start: (body.recurrence_start as string) ?? null,
-    recurrence_end: (body.recurrence_end as string) ?? null,
-    recurrence_timezone: (body.recurrence_timezone as string) ?? null,
-  });
-
-  res.status(201).json({ success: true, data: created });
-}
-
-export async function handleUpdateTask(req: Request, res: Response): Promise<void> {
-  const { taskId } = req.params;
-  const updated = await updateTask(taskId, req.body as Parameters<typeof updateTask>[1]);
-  res.json({ success: true, data: updated });
-}
-
-export async function handleDeleteTask(req: Request, res: Response): Promise<void> {
-  const { taskId } = req.params;
-  await deleteTask(taskId);
-  res.json({ success: true, message: 'Task deleted' });
-}
+// ─── Planning tasks ───────────────────────────────────────────────────────────
 
 export async function handleGetGhostPlacements(req: Request, res: Response): Promise<void> {
   const timezone = typeof req.query.timezone === 'string' ? req.query.timezone : 'UTC';
-  const data = await computeGhostPlacements(timezone);
+  const data = await computeGhostPlacements(timezone, environmentIdOf(req));
   res.json({ success: true, data });
+}
+
+const isTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === 'string');
+
+export async function handlePreviewPlan(req: Request, res: Response): Promise<void> {
+  const body = req.body as Record<string, unknown>;
+  const horizon = Number(body.horizon_days ?? 14);
+  const duration = body.default_duration_minutes ?? null;
+  const dayStart = body.day_start ?? '08:00';
+  const dayEnd = body.day_end ?? '22:00';
+  if (!isIds(body.board_ids)) {
+    res.status(400).json({ success: false, error: 'Choose at least one board.' });
+    return;
+  }
+  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 90) {
+    res.status(400).json({ success: false, error: 'horizon_days must be between 1 and 90.' });
+    return;
+  }
+  if (duration !== null && !(Number.isInteger(duration) && (duration as number) >= 5 && (duration as number) <= 1440)) {
+    res.status(400).json({ success: false, error: 'default_duration_minutes must be between 5 and 1440.' });
+    return;
+  }
+  if (!isTime(dayStart) || !isTime(dayEnd) || dayStart >= dayEnd) {
+    res.status(400).json({ success: false, error: 'The day must end after it starts.' });
+    return;
+  }
+  const data = await previewPlan({
+    timeZone: typeof body.timezone === 'string' ? body.timezone : 'UTC', environmentId: environmentIdOf(req), boardIds: body.board_ids,
+    horizonDays: horizon, defaultDurationMinutes: duration as number | null, dayStart, dayEnd, replan: body.replan === true,
+  });
+  res.json({ success: true, data });
+}
+
+export async function handleApplyPlan(req: Request, res: Response): Promise<void> {
+  const body = req.body as Record<string, unknown>;
+  const items = Array.isArray(body.items) ? body.items as Array<Record<string, unknown>> : [];
+  const valid = items.length <= 1000 && items.every((item) => item && typeof item.task_id === 'string'
+    && Date.parse(String(item.suggested_start)) < Date.parse(String(item.suggested_end)));
+  if (typeof body.calendar_id !== 'string' || !isIds(body.board_ids) || !items.length || !valid) {
+    res.status(400).json({ success: false, error: 'A calendar, the boards and at least one valid slot are required.' });
+    return;
+  }
+  const data = await applyPlan({
+    calendarId: body.calendar_id, boardIds: body.board_ids, replan: body.replan === true,
+    items: items.map((item) => ({
+      task_id: item.task_id as string,
+      suggested_start: new Date(String(item.suggested_start)).toISOString(), suggested_end: new Date(String(item.suggested_end)).toISOString(),
+    })),
+  }, environmentIdOf(req));
+  res.status(201).json({ success: true, data });
 }
 
 // ─── Masks ────────────────────────────────────────────────────────────────────
 
-export async function handleListMasks(_req: Request, res: Response): Promise<void> {
-  const data = await listMasks();
+export async function handleListMasks(req: Request, res: Response): Promise<void> {
+  const data = await listMasks(environmentIdOf(req));
   res.json({ success: true, data });
 }
 
@@ -243,19 +254,19 @@ export async function handleCreateMask(req: Request, res: Response): Promise<voi
     slots: (slots as Parameters<typeof createMask>[0]['slots']) ?? [],
     date_ranges: (date_ranges as Parameters<typeof createMask>[0]['date_ranges']) ?? [],
     operations: (operations as Parameters<typeof createMask>[0]['operations']) ?? [],
-  });
+  }, environmentIdOf(req));
   res.status(201).json({ success: true, data: created });
 }
 
 export async function handleUpdateMask(req: Request, res: Response): Promise<void> {
   const { maskId } = req.params;
-  const updated = await updateMask(maskId, req.body as Parameters<typeof updateMask>[1]);
+  const updated = await updateMask(maskId, req.body as Parameters<typeof updateMask>[1], environmentIdOf(req));
   res.json({ success: true, data: updated });
 }
 
 export async function handleDeleteMask(req: Request, res: Response): Promise<void> {
   const { maskId } = req.params;
-  await deleteMask(maskId);
+  await deleteMask(maskId, environmentIdOf(req));
   res.json({ success: true, message: 'Mask deleted' });
 }
 

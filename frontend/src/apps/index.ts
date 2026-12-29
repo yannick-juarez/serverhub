@@ -1,4 +1,5 @@
-import { lazy, type ComponentType } from 'react';
+import type { ComponentType } from 'react';
+import { lazyPage } from './lazyPage';
 import type { AppDefinition, AppManifest } from './types';
 
 type AppManifestModule = {
@@ -18,11 +19,9 @@ export const apps: AppDefinition[] = Object.values(appManifestModules)
       throw new Error(`Missing page module for app '${manifest.id}' at ${pagePath}`);
     }
 
-    const page = lazy(pageImporter as () => Promise<{ default: ComponentType }>);
-
     return {
       ...manifest,
-      page,
+      ...lazyPage(pageImporter as () => Promise<{ default: ComponentType }>),
     };
   })
   .sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));

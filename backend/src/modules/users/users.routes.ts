@@ -7,6 +7,7 @@ import {
   handleRenameUser,
   handleUpdateRole,
   handleUpdatePassword,
+  handleUpdateProfile,
   handleUpdateStatus,
 } from './users.controller';
 import { asyncHandler } from '../../middleware/asyncHandler';
@@ -17,6 +18,7 @@ router.use(requireAuth);
 router.use(requireAdmin);
 router.get('/', asyncHandler(handleListUsers));
 router.post('/', asyncHandler(handleCreateUser));
+router.patch('/:username/profile', asyncHandler(handleUpdateProfile));
 router.patch('/:username/password', asyncHandler(handleUpdatePassword));
 router.patch('/:username/username', asyncHandler(handleRenameUser));
 router.patch('/:username/role', asyncHandler(handleUpdateRole));

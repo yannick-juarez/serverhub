@@ -1,56 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
-import { HiOutlineSquaresPlus, HiOutlineSquares2X2 } from 'react-icons/hi2';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { HiOutlineSquaresPlus, HiOutlineCog6Tooth } from 'react-icons/hi2';
 import { PiCheckSquareOffsetLight, PiBracketsSquareThin } from 'react-icons/pi';
 
-import {
-    getStoredWorkspaceSettings,
-    WORKSPACE_SETTINGS_UPDATED_EVENT,
-    type Workspace,
-    type WorkspaceSettings,
-} from '../../data/workspaces';
+import { useEnvironments } from '../../core/environments/context';
+import EnvironmentMark from '../../core/environments/EnvironmentMark';
+import { EnvironmentSetupDialog } from '../../core/environments/EnvironmentSetup';
+import ScrollArea from '../../ui/ScrollArea';
 
+/** Top bar environment switcher. */
 const HeaderWorkspaces = () => {
-    const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings>(() => getStoredWorkspaceSettings());
-    const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(
-        localStorage.getItem('selectedWorkspaceId') || getStoredWorkspaceSettings().workspaces[0]?.id || '',
-    );
+    const { environments, active, switchEnvironment } = useEnvironments();
     const [open, setOpen] = useState(false);
-
-    useEffect(() => {
-        const sync = () => {
-            const next = getStoredWorkspaceSettings();
-            setWorkspaceSettings(next);
-
-            const currentSelected = localStorage.getItem('selectedWorkspaceId') || '';
-            if (!next.workspaces.some((workspace) => workspace.id === currentSelected)) {
-                const fallback = next.workspaces[0]?.id || '';
-                setSelectedWorkspaceId(fallback);
-                localStorage.setItem('selectedWorkspaceId', fallback);
-                return;
-            }
-
-            setSelectedWorkspaceId(currentSelected);
-        };
-
-        window.addEventListener(WORKSPACE_SETTINGS_UPDATED_EVENT, sync as EventListener);
-        window.addEventListener('storage', sync);
-        return () => {
-            window.removeEventListener(WORKSPACE_SETTINGS_UPDATED_EVENT, sync as EventListener);
-            window.removeEventListener('storage', sync);
-        };
-    }, []);
-
-    const workspaces: Workspace[] = workspaceSettings.workspaces;
-    const selectedWorkspace = useMemo(
-        () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) || workspaces[0],
-        [selectedWorkspaceId, workspaces],
-    );
-
-    const onSelect = (id: string) => {
-        setSelectedWorkspaceId(id);
-        localStorage.setItem('selectedWorkspaceId', id);
-        window.location.reload();
-    };
+    const [creating, setCreating] = useState(false);
 
     useEffect(() => {
         const handlePointerDown = (event: PointerEvent) => {
@@ -76,57 +38,79 @@ const HeaderWorkspaces = () => {
 
     return (
         <div id="header-workspaces-menu" className="relative">
-            <button type="button" className="z-50 flex items-center px-3 py-1 font-sans text-xs font-bold text-white hover:bg-white/10" onClick={() => setOpen((value) => !value)}>
+            <button
+                type="button"
+                title="Environnement actif"
+                className="z-50 flex items-center px-3 py-1 font-sans text-xs font-bold text-white hover:bg-white/10"
+                onClick={() => setOpen((value) => !value)}
+            >
                 <span className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-white/80" />
-                    <span className="text-xs">{selectedWorkspace?.label || 'Workspace'}</span>
+                    <EnvironmentMark environment={active} />
+                    <span className="text-xs">{active?.name || 'Environnement'}</span>
                 </span>
             </button>
             {open ? (
-                <div className="absolute right-0 top-full z-[999] mt-1 w-56 origin-top-right rounded-lg border border-white/10 bg-black/50 pb-2 pt-1 text-white backdrop-blur-md focus:outline-none">
-                    <span className="mt-2 inline-block px-3 text-xs font-bold">Workspaces</span>
+                <div className="absolute right-0 top-full z-[999] mt-1 w-64 origin-top-right rounded-lg border border-white/10 bg-zinc-950 pb-2 pt-1 text-white shadow-xl focus:outline-none">
+                    <span className="mt-2 inline-block px-3 text-xs font-bold">Environnements</span>
 
                     <div className="mx-2 my-1 h-px bg-white/10" />
 
-                    {workspaces.map(({ id, label }, idx) => {
-                        const isSelected = selectedWorkspaceId === id;
-                        return (
-                            <div key={id}>
-                                {idx > 0 && <div className="mx-2 my-0.5 h-px bg-white/10" />}
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setOpen(false);
-                                        onSelect(id);
-                                    }}
-                                    className="group flex w-full items-center justify-between px-3 py-1 font-sans text-sm hover:bg-white/5"
-                                >
-                                    <span className="flex items-center">
-                                        <span className="mr-2 h-2 w-2 rounded-full bg-white/80" />
-                                        <span className="font-semibold">{label}</span>
-                                    </span>
-                                    {isSelected ? (
-                                        <PiCheckSquareOffsetLight className="mr-2 h-4 w-4 text-green-500" />
-                                    ) : (
-                                        <PiBracketsSquareThin className="mr-2 h-4 w-4 text-gray-400" />
-                                    )}
-                                </button>
-                            </div>
-                        );
-                    })}
+                    <ScrollArea label="Environnements" className="max-h-72">
+                        {environments.map((environment, idx) => {
+                            const isSelected = active?.id === environment.id;
+                            return (
+                                <div key={environment.id}>
+                                    {idx > 0 && <div className="mx-2 my-0.5 h-px bg-white/10" />}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setOpen(false);
+                                            switchEnvironment(environment.id);
+                                        }}
+                                        className="group flex w-full items-center justify-between px-3 py-1 font-sans text-sm hover:bg-white/5"
+                                    >
+                                        <span className="flex min-w-0 items-center">
+                                            <EnvironmentMark environment={environment} className="mr-2" />
+                                            <span className="truncate font-semibold">{environment.name}</span>
+                                            {environment.role === 'admin' ? (
+                                                <span className="ml-2 shrink-0 text-[10px] uppercase text-white/40">admin</span>
+                                            ) : null}
+                                        </span>
+                                        {isSelected ? (
+                                            <PiCheckSquareOffsetLight className="mr-2 h-4 w-4 shrink-0 text-green-500" />
+                                        ) : (
+                                            <PiBracketsSquareThin className="mr-2 h-4 w-4 shrink-0 text-gray-400" />
+                                        )}
+                                    </button>
+                                </div>
+                            );
+                        })}
+                    </ScrollArea>
 
                     <div className="my-1 h-px bg-white/5" />
 
-                    <button type="button" className="group flex w-full items-center px-3 py-1 font-sans text-sm hover:bg-white/5">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setOpen(false);
+                            setCreating(true);
+                        }}
+                        className="group flex w-full items-center px-3 py-1 font-sans text-sm hover:bg-white/5"
+                    >
                         <HiOutlineSquaresPlus className="mr-2 h-4 w-4 font-thin text-gray-300" />
-                        Create workspace
+                        Créer un environnement
                     </button>
-                    <button type="button" className="group flex w-full items-center px-3 py-1 font-sans text-sm hover:bg-white/5">
-                        <HiOutlineSquares2X2 className="mr-2 h-4 w-4 font-thin text-gray-300" />
-                        Browse workspaces
-                    </button>
+                    <Link
+                        to="/settings/environment"
+                        onClick={() => setOpen(false)}
+                        className="group flex w-full items-center px-3 py-1 font-sans text-sm hover:bg-white/5"
+                    >
+                        <HiOutlineCog6Tooth className="mr-2 h-4 w-4 font-thin text-gray-300" />
+                        Gérer l'environnement actif
+                    </Link>
                 </div>
             ) : null}
+            {creating ? <EnvironmentSetupDialog onClose={() => setCreating(false)} /> : null}
         </div>
     );
 };

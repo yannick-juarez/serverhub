@@ -495,7 +495,7 @@ npm install
 
 echo "→ Installing frontend dependencies..."
 cd "$APP_DIR/frontend"
-npm install
+ONNXRUNTIME_NODE_INSTALL_CUDA="${ONNXRUNTIME_NODE_INSTALL_CUDA:-skip}" npm install
 
 run_npm_audit_fix() {
   local target_dir="$1"
@@ -509,7 +509,8 @@ run_npm_audit_fix() {
 }
 
 run_npm_audit_fix "$APP_DIR/backend" "backend"
-run_npm_audit_fix "$APP_DIR/frontend" "frontend"
+ONNXRUNTIME_NODE_INSTALL_CUDA="${ONNXRUNTIME_NODE_INSTALL_CUDA:-skip}" \
+  run_npm_audit_fix "$APP_DIR/frontend" "frontend"
 
 # ── Build ────────────────────────────────────────────────────────────────────
 echo "→ Building frontend..."
@@ -541,6 +542,14 @@ ADMIN_PASSWORD=${GENERATED_PASS}
 # Leave empty in standalone mode (the frontend is served by the same process)
 CORS_ORIGINS=
 
+# Emails (invitations, password resets), sent with Resend: an API key of resend.com, and the public address of this platform
+RESEND_API_KEY=
+APP_URL=
+# MAIL_FROM=Polarstar <no-reply@example.com>
+
+# Who can open an account: open (anyone), request (an administrator accepts each one) or invitation
+SIGN_UP=open
+
 # MySQL — optional, ServerHub connects to it on demand (no local server required)
 # MYSQL_HOST=127.0.0.1
 # MYSQL_PORT=3306
@@ -552,8 +561,6 @@ CORS_ORIGINS=
 # PG_PORT=5432
 # PG_USER=postgres
 # PG_PASSWORD=
-
-FILES_ROOT=/var/www
 EOF
 
   echo ""

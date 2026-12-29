@@ -1,627 +1,264 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Cookies from "js-cookie";
-import { HiOutlinePencilSquare, HiOutlineUsers, HiOutlineXMark } from "react-icons/hi2";
+import { HiOutlineUsers } from "react-icons/hi2";
+import { useSearchParams } from "react-router-dom";
 import {
-  createUser,
-  deleteUser,
-  getMe,
-  getPreferences,
-  getUsers,
-  patchPreferences,
-  updateUserRole,
-  updateUsername,
-  updateUserPassword,
-  updateUserStatus,
-  type SettingsUser,
-} from "../../../api/settings";
+  addEnvironmentMember,
+  createGroup,
+  deleteGroup,
+  listEnvironmentMembers,
+  listGroups,
+  listInvitableUsers,
+  removeEnvironmentMember,
+  updateEnvironmentMember,
+  updateGroup,
+  type Environment,
+  type EnvironmentMember,
+  type InvitableUser,
+  type PermissionGroup,
+} from "../../../api/environments";
+import { avatarSrc } from "../../../api/account";
+import AccessSelect, { accessLabel, grantable, groupOfAccess, type Access } from "../../environments/AccessSelect";
+import EnvironmentInvitations from "../../environments/EnvironmentInvitations";
+import PermissionGroups from "../../environments/PermissionGroups";
+import { useEnvironments } from "../../environments/context";
+import { canSet } from "../../environments/permissions";
+import Badge from "../../../ui/Badge";
+import Button from "../../../ui/Button";
+import ConfirmDialog from "../../../ui/ConfirmDialog";
+import Select from "../../../ui/Select";
+import { UserAvatar } from "../../../ui/Users";
+import { useToaster } from "../../../ui/toaster-context";
+import EnvironmentSectionHeader from "../EnvironmentSectionHeader";
+import { errorMessage, useLeaveActiveEnvironment } from "../environmentSettings";
 import type { SettingsSectionDefinition } from "../types";
 
-type UserDisplayNames = Record<string, string>;
-type EditModalType = "none" | "username" | "display" | "password" | "roles";
-const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{1,30}[a-z0-9])?$/;
+type Tab = "users" | "groups";
 
-function normalizeUsername(value: string): string {
-  return value.trim().toLowerCase();
-}
+const ErrorBox = ({ message }: { message: string | null }) =>
+  message ? <div className="rounded-lg border border-red-300/30 bg-red-500/10 p-3 text-sm text-red-200">{message}</div> : null;
 
-function validateUsername(value: string): string | null {
-  const normalized = normalizeUsername(value);
-  if (!normalized) {
-    return "Username is required.";
-  }
+const MembersTab = ({ environment, groups, onLeft, onChanged }: { environment: Environment; groups: PermissionGroup[]; onLeft: () => void; onChanged: () => Promise<unknown> }) => {
+  const [members, setMembers] = useState<EnvironmentMember[]>([]);
+  const [invitable, setInvitable] = useState<InvitableUser[]>([]);
+  const [inviteUsername, setInviteUsername] = useState<string | null>(null);
+  const [inviteAccess, setInviteAccess] = useState<Access>({ role: "member", groupId: null });
+  const [removing, setRemoving] = useState<EnvironmentMember | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toaster = useToaster();
+  const [error, setError] = useState<string | null>(null);
+  const currentUsername = (Cookies.get("user") ?? "").trim().toLowerCase();
+  const manages = canSet(environment, "members");
 
-  if (!USERNAME_PATTERN.test(normalized)) {
-    return "Username must use 2-32 chars: letters, numbers, dot, underscore or hyphen.";
-  }
+  const load = useCallback(async () => {
+    try {
+      setMembers(await listEnvironmentMembers(environment.id));
+      setInvitable(manages ? await listInvitableUsers(environment.id) : []);
+    } catch (cause) {
+      setError(errorMessage(cause, "Unable to load the people."));
+    }
+  }, [manages, environment.id]);
 
-  return null;
-}
+  useEffect(() => { void load(); }, [load]);
 
-function publishDisplayNames(nextMap: UserDisplayNames) {
-  localStorage.setItem("userDisplayNames", JSON.stringify(nextMap));
-  window.dispatchEvent(new CustomEvent("user-display-names-updated", { detail: nextMap }));
-}
+  const run = async (action: () => Promise<EnvironmentMember[]>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setMembers(await action());
+      if (manages) setInvitable(await listInvitableUsers(environment.id));
+      await onChanged();
+      return true;
+    } catch (cause) {
+      toaster.error(errorMessage(cause, "Unable to complete action."));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
 
-function formatDate(value: string): string {
-  if (!value) return "--";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "--";
-  return new Intl.DateTimeFormat("fr-FR", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-}
+  const remove = async (member: EnvironmentMember) => {
+    if (member.username.toLowerCase() !== currentUsername) {
+      if (await run(() => removeEnvironmentMember(environment.id, member.userId))) setRemoving(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      await removeEnvironmentMember(environment.id, member.userId);
+      onLeft();
+    } catch (cause) {
+      toaster.error(errorMessage(cause, "Unable to leave environment."));
+      setBusy(false);
+      setRemoving(null);
+    }
+  };
+
+  const removingSelf = removing?.username.toLowerCase() === currentUsername;
+  return (
+    <div className="flex flex-col gap-4">
+      <ErrorBox message={error} />
+      {manages && groups.length ? <EnvironmentInvitations environment={environment} groups={groups} /> : null}
+      {/* Only platform administrators know every account; others invite by email. */}
+      {invitable.length ? (
+        <section aria-label="Add an existing account" className="rounded-xl border border-white/10 bg-black/30 p-3">
+          <h4 className="mb-2 text-xs font-medium text-gray-200">Add an existing account</h4>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select label="Account" placeholder="Choose an account…" className="min-w-48 flex-1" value={inviteUsername} onChange={setInviteUsername}
+              options={invitable.map((user) => ({ value: user.username, label: user.username }))} />
+            <AccessSelect label="Access" value={inviteAccess} groups={groups} environment={environment} onChange={setInviteAccess} className="w-40" />
+            <Button variant="secondary" disabled={!inviteUsername || busy} onClick={() => void run(async () => {
+              const next = await addEnvironmentMember(environment.id, inviteUsername!, inviteAccess.role, inviteAccess.groupId);
+              setInviteUsername(null);
+              return next;
+            })}>Add</Button>
+          </div>
+        </section>
+      ) : null}
+      <ul aria-label="People" className="divide-y divide-white/5 rounded-xl border border-white/10">
+        {members.map((member) => {
+          const isSelf = member.username.toLowerCase() === currentUsername;
+          const group = groupOfAccess(groups, member);
+          // Someone trusted with people only acts on those who have no more access than them.
+          const editable = manages && (environment.canManage || (member.role !== "admin" && !!group && grantable(environment, group)));
+          return (
+            <li key={member.userId} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+              <UserAvatar name={member.displayName} photo={avatarSrc(member.avatarUrl)} />
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-x-2">
+                  <span className="truncate font-medium text-white">{member.displayName}</span>
+                  {isSelf ? <span className="text-xs text-gray-400">you</span> : null}
+                  {member.isPlatformAdmin ? <Badge tone="warning" className="!px-1.5 !py-0 !text-[11px]">Platform admin</Badge> : null}
+                </span>
+                <span className="block truncate text-xs text-gray-400">{[member.title, member.username].filter(Boolean).join(" · ")}</span>
+              </span>
+              {editable ? (
+                <AccessSelect label={`Access of ${member.displayName}`} size="sm" value={member} groups={groups} environment={environment} disabled={busy}
+                  onChange={(access) => void run(() => updateEnvironmentMember(environment.id, member.userId, access))} />
+              ) : groups.length ? <span className="text-xs text-gray-300">{accessLabel(groups, member)}</span> : member.role === "admin" ? <span className="text-xs text-gray-300">Administrator</span> : null}
+              {isSelf ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => setRemoving(member)}>Leave</Button>
+                : editable ? <Button size="sm" variant="destructive" disabled={busy} onClick={() => setRemoving(member)}>Remove</Button> : null}
+            </li>
+          );
+        })}
+      </ul>
+      {environment.role === null ? (
+        <p className="text-xs text-gray-500">You are accessing this environment as a platform administrator, without being a member.</p>
+      ) : null}
+      <ConfirmDialog open={!!removing} tone="danger" loading={busy} title={removingSelf ? `Leave ${environment.name}?` : `Remove ${removing?.displayName ?? ""}?`}
+        description={removingSelf ? "You lose access to its apps and data until someone invites you again." : `They lose access to ${environment.name} right away. What they wrote stays.`}
+        confirmLabel={removingSelf ? "Leave" : "Remove"} onCancel={() => setRemoving(null)} onConfirm={() => { if (removing) void remove(removing); }} />
+    </div>
+  );
+};
+
+const GroupsTab = ({ environment, groups, onGroups, onChanged }: { environment: Environment; groups: PermissionGroup[]; onGroups: (groups: PermissionGroup[]) => void; onChanged: () => Promise<unknown> }) => {
+  const toaster = useToaster();
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const target = groups.find((group) => group.id === deleting);
+  const fallback = groups.find((group) => group.isDefault);
+
+  const remove = async () => {
+    if (!target) return;
+    setBusy(true);
+    try {
+      onGroups(await deleteGroup(environment.id, target.id));
+      setDeleting(null);
+      await onChanged();
+    } catch (cause) {
+      toaster.error(errorMessage(cause, "Unable to delete the group."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <p className="mb-3 text-xs leading-relaxed text-gray-400">
+        A group gives its members a level in each app, and the settings they may change. {environment.canManage ? "Changes apply immediately." : "Only administrators edit groups."}
+      </p>
+      <PermissionGroups environment={environment} groups={groups.map((group) => ({ ...group, key: group.id }))}
+        onSave={environment.canManage ? async (key, group) => {
+          onGroups(key ? await updateGroup(environment.id, key, group) : await createGroup(environment.id, group));
+          await onChanged();
+        } : undefined}
+        onDelete={environment.canManage ? (group) => setDeleting(group.key) : undefined} />
+      <ConfirmDialog open={!!target} tone="danger" loading={busy} title={`Delete the group ${target?.name ?? ""}?`}
+        description={target?.memberCount ? `Its ${target.memberCount === 1 ? "member moves" : `${target.memberCount} members move`} to ${fallback?.name ?? "the default group"}, with the access of that group.` : "Nobody is in it."}
+        confirmLabel="Delete group" onCancel={() => setDeleting(null)} onConfirm={() => void remove()} />
+    </div>
+  );
+};
 
 const UsersSettingsSection = () => {
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { active, refresh } = useEnvironments();
+  const leaveActive = useLeaveActiveEnvironment();
+  const [params, setParams] = useSearchParams();
+  const toaster = useToaster();
+  const managesPeople = canSet(active, "members");
+  const [loadedGroups, setLoadedGroups] = useState<{ id: string; groups: PermissionGroup[] } | null>(null);
+  const environmentId = active?.id;
+  const groups = loadedGroups && loadedGroups.id === environmentId ? loadedGroups.groups : [];
+  const reloadGroups = useCallback(async () => {
+    if (!environmentId || !managesPeople) return;
+    try { setLoadedGroups({ id: environmentId, groups: await listGroups(environmentId) }); }
+    catch (cause) { toaster.error(errorMessage(cause, "Unable to load the groups.")); }
+  }, [environmentId, managesPeople, toaster]);
+  useEffect(() => { void reloadGroups(); }, [reloadGroups]);
+  const refreshAll = () => Promise.all([refresh(), reloadGroups()]);
 
-  const [users, setUsers] = useState<SettingsUser[]>([]);
-  const [currentUsername, setCurrentUsername] = useState("");
-  const [currentIsAdmin, setCurrentIsAdmin] = useState(false);
-
-  const [displayNames, setDisplayNames] = useState<UserDisplayNames>({});
-
-  const [newUsername, setNewUsername] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [creatingUser, setCreatingUser] = useState(false);
-  const [showCreateForm, setShowCreateForm] = useState(false);
-
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-
-  const [editModalType, setEditModalType] = useState<EditModalType>("none");
-  const [editUser, setEditUser] = useState<SettingsUser | null>(null);
-  const [usernameDraft, setUsernameDraft] = useState("");
-  const [displayNameDraft, setDisplayNameDraft] = useState("");
-  const [passwordDraft, setPasswordDraft] = useState("");
-
-  const sortedUsers = useMemo(
-    () => [...users].sort((a, b) => a.username.localeCompare(b.username)),
-    [users],
-  );
-
-  const loadData = async () => {
-    setLoading(true);
-    setError(null);
-
-    const [usersResult, meResult, prefsResult] = await Promise.allSettled([
-      getUsers(),
-      getMe(),
-      getPreferences(),
-    ]);
-
-    if (usersResult.status === "fulfilled") {
-      setUsers(usersResult.value);
-    } else {
-      setError(usersResult.reason instanceof Error ? usersResult.reason.message : "Unable to load users");
-    }
-
-    if (meResult.status === "fulfilled") {
-      setCurrentUsername(meResult.value.username);
-      setCurrentIsAdmin(Boolean(meResult.value.is_admin));
-    }
-
-    if (prefsResult.status === "fulfilled") {
-      const raw = prefsResult.value.userDisplayNames;
-      const parsed = raw && typeof raw === "object" ? (raw as UserDisplayNames) : {};
-      setDisplayNames(parsed);
-      publishDisplayNames(parsed);
-    }
-
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    void loadData();
-  }, []);
-
-  const submitCreateUser = async () => {
-    const normalizedUsername = normalizeUsername(newUsername);
-    const usernameError = validateUsername(normalizedUsername);
-    if (usernameError) {
-      setError(usernameError);
-      return;
-    }
-
-    const exists = users.some((user) => normalizeUsername(user.username) === normalizedUsername);
-    if (exists) {
-      setError("Username already exists.");
-      return;
-    }
-
-    try {
-      setCreatingUser(true);
-      setError(null);
-      const created = await createUser(normalizedUsername, newPassword);
-      setUsers((prev) => [...prev, created]);
-      setNewUsername("");
-      setNewPassword("");
-      setShowCreateForm(false);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create user");
-    } finally {
-      setCreatingUser(false);
-    }
-  };
-
-  const submitToggleUser = async (user: SettingsUser, nextActive: boolean) => {
-    const actionKey = `status:${user.username}`;
-    try {
-      setPendingAction(actionKey);
-      const updated = await updateUserStatus(user.username, nextActive);
-      setUsers((prev) => prev.map((item) => (item.user_id === updated.user_id ? updated : item)));
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update user status");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const submitToggleAdmin = async (user: SettingsUser, nextIsAdmin: boolean) => {
-    const actionKey = `admin:${user.username}`;
-    try {
-      setPendingAction(actionKey);
-      const updated = await updateUserRole(user.username, nextIsAdmin);
-      setUsers((prev) => prev.map((item) => (item.user_id === updated.user_id ? updated : item)));
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update admin role");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const submitPassword = async (user: SettingsUser) => {
-    const nextPassword = passwordDraft;
-    if (nextPassword.length < 6) {
-      setError("Password must be at least 6 characters.");
-      return;
-    }
-
-    const actionKey = `password:${user.username}`;
-    try {
-      setPendingAction(actionKey);
-      await updateUserPassword(user.username, nextPassword);
-      setPasswordDraft("");
-      setEditModalType("none");
-      setEditUser(null);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to update password");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const submitRenameUser = async (user: SettingsUser) => {
-    if (user.username === currentUsername) {
-      setError("You cannot rename your own account while connected.");
-      return;
-    }
-
-    const nextUsername = normalizeUsername(usernameDraft);
-    const usernameError = validateUsername(nextUsername);
-    if (usernameError) {
-      setError(usernameError);
-      return;
-    }
-
-    if (nextUsername === user.username) {
-      setError("New username must be different.");
-      return;
-    }
-
-    const duplicate = users.some(
-      (item) => item.user_id !== user.user_id && normalizeUsername(item.username) === nextUsername,
-    );
-    if (duplicate) {
-      setError("Username already exists.");
-      return;
-    }
-
-    const actionKey = `username:${user.user_id}`;
-
-    try {
-      setPendingAction(actionKey);
-      setError(null);
-
-      const updated = await updateUsername(user.username, nextUsername);
-      setUsers((prev) => prev.map((item) => (item.user_id === updated.user_id ? updated : item)));
-
-      const nextDisplayNames: UserDisplayNames = { ...displayNames };
-      const previousDisplayName =
-        (displayNames[user.username] ?? user.username).trim() || updated.username;
-
-      delete nextDisplayNames[user.username];
-      nextDisplayNames[updated.username] = previousDisplayName;
-
-      await patchPreferences({ userDisplayNames: nextDisplayNames });
-      setDisplayNames(nextDisplayNames);
-      publishDisplayNames(nextDisplayNames);
-      setEditModalType("none");
-      setEditUser(null);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to rename user");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const submitDeleteUser = async (user: SettingsUser) => {
-    const confirmDelete = window.confirm(`Delete user ${user.username}?`);
-    if (!confirmDelete) return;
-
-    const actionKey = `delete:${user.username}`;
-    const isSelf = user.username === currentUsername;
-    try {
-      setPendingAction(actionKey);
-      await deleteUser(user.username);
-      setUsers((prev) => prev.filter((item) => item.user_id !== user.user_id));
-
-      if (isSelf) {
-        Cookies.remove("token");
-        Cookies.remove("user");
-        window.location.href = "/login";
-        return;
-      }
-
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to delete user");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const saveDisplayName = async (user: SettingsUser) => {
-    const actionKey = `display:${user.username}`;
-    const nextMap: UserDisplayNames = {
-      ...displayNames,
-      [user.username]: displayNameDraft.trim() || user.username,
-    };
-
-    try {
-      setPendingAction(actionKey);
-      await patchPreferences({ userDisplayNames: nextMap });
-      setDisplayNames(nextMap);
-      publishDisplayNames(nextMap);
-      setEditModalType("none");
-      setEditUser(null);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save display name");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const openEditModal = (type: EditModalType, user: SettingsUser) => {
-    setError(null);
-    setEditUser(user);
-    setEditModalType(type);
-
-    if (type === "username") {
-      setUsernameDraft(user.username);
-    }
-
-    if (type === "display") {
-      setDisplayNameDraft(displayNames[user.username] ?? user.username);
-    }
-
-    if (type === "password") {
-      setPasswordDraft("");
-    }
-  };
-
-  const closeEditModal = () => {
-    setEditModalType("none");
-    setEditUser(null);
-    setUsernameDraft("");
-    setDisplayNameDraft("");
-    setPasswordDraft("");
-  };
-
-  if (loading) {
-    return <div className="rounded-xl border border-white/10 bg-black/30 p-4 text-sm text-slate-300">Loading users...</div>;
-  }
+  const tabs: Array<{ key: Tab; label: string }> = [
+    { key: "users", label: "Users" },
+    ...(managesPeople ? [{ key: "groups" as const, label: "Groups" }] : []),
+  ];
+  // In the address, so the groups can be linked to.
+  const shownTab: Tab = managesPeople && params.get("tab") === "groups" ? "groups" : "users";
+  const openTab = (tab: Tab) => setParams((current) => {
+    const next = new URLSearchParams(current);
+    if (tab === "users") next.delete("tab"); else next.set("tab", tab);
+    return next;
+  }, { replace: true });
 
   return (
     <>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold">Users</h2>
-          <p className="mt-1 text-xs text-slate-400">
-            Create users, rename accounts, set display names, update passwords and activate/deactivate accounts.
-          </p>
-        </div>
-        <button
-          className="shrink-0 self-start rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold text-slate-100 transition hover:bg-white/15"
-          onClick={() => setShowCreateForm((prev) => !prev)}
-        >
-          {showCreateForm ? "Cancel" : "+ Add user"}
-        </button>
-      </div>
-
-      {error ? <div className="mt-3 rounded-lg border border-red-300/30 bg-red-500/10 p-3 text-sm text-red-200">{error}</div> : null}
-
-      {showCreateForm ? (
-        <div className="mt-3 rounded-xl border border-white/10 bg-black/30 p-3">
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_1fr_auto]">
-            <input
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
-              value={newUsername}
-              onChange={(event) => setNewUsername(event.target.value)}
-              placeholder="username"
-            />
-            <input
-              type="password"
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
-              value={newPassword}
-              onChange={(event) => setNewPassword(event.target.value)}
-              placeholder="password (min 6 chars)"
-            />
-            <button
-              type="button"
-              className="rounded-lg bg-white/90 px-4 py-2 text-sm font-semibold text-black transition hover:bg-white disabled:opacity-60"
-              disabled={creatingUser || !newUsername.trim() || newPassword.length < 6}
-              onClick={() => {
-                void submitCreateUser();
-              }}
-            >
-              {creatingUser ? "Creating..." : "Create user"}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="mt-4 overflow-hidden rounded-xl border border-white/10">
-        <table className="min-w-full text-sm">
-          <thead className="bg-white/5 text-left text-xs uppercase tracking-wider text-slate-400">
-            <tr>
-              <th className="px-3 py-2">Username</th>
-              <th className="px-3 py-2">Display name</th>
-              <th className="px-3 py-2">Status</th>
-              <th className="px-3 py-2">Updated</th>
-              <th className="px-3 py-2">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5">
-            {sortedUsers.map((user) => {
-              const isSelf = user.username === currentUsername;
-              const statusKey = `status:${user.username}`;
-              const deleteKey = `delete:${user.username}`;
-
-              return (
-                <tr key={user.user_id} className="bg-black/10 text-slate-200">
-                  <td className="px-3 py-2 text-sm font-medium">
-                    {user.username}
-                    {isSelf ? <span className="mt-1 inline-block text-xs text-slate-300">(you)</span> : null}
-                  </td>
-                  <td className="px-3 py-2 text-sm">{displayNames[user.username] ?? user.username}</td>
-                  <td className="px-3 py-2">
-                    <label className="inline-flex items-center gap-2 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={user.is_active}
-                        disabled={pendingAction === statusKey || isSelf}
-                        onChange={(event) => {
-                          void submitToggleUser(user, event.target.checked);
-                        }}
-                      />
-                      {user.is_active ? "active" : "disabled"}
-                    </label>
-                  </td>
-                  <td className="px-3 py-2 text-xs text-slate-300">{formatDate(user.updated_at)}</td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-xs transition hover:bg-white/15 disabled:opacity-60"
-                        disabled={isSelf}
-                        onClick={() => openEditModal("username", user)}
-                      >
-                        <HiOutlinePencilSquare className="h-3.5 w-3.5" />
-                        Username
-                      </button>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-xs transition hover:bg-white/15"
-                        onClick={() => openEditModal("display", user)}
-                      >
-                        <HiOutlinePencilSquare className="h-3.5 w-3.5" />
-                        Display
-                      </button>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-xs transition hover:bg-white/15"
-                        onClick={() => openEditModal("password", user)}
-                      >
-                        <HiOutlinePencilSquare className="h-3.5 w-3.5" />
-                        Password
-                      </button>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-xs transition hover:bg-white/15"
-                        onClick={() => openEditModal("roles", user)}
-                      >
-                        <HiOutlinePencilSquare className="h-3.5 w-3.5" />
-                        Roles
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded-lg border border-red-300/30 bg-red-500/10 px-2 py-1 text-xs text-red-200 transition hover:bg-red-500/20 disabled:opacity-60"
-                        disabled={pendingAction === deleteKey}
-                        onClick={() => {
-                          void submitDeleteUser(user);
-                        }}
-                      >
-                        {pendingAction === deleteKey ? "Deleting..." : "Delete"}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {editModalType !== "none" && editUser ? (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-xl border border-white/10 bg-zinc-950 p-4 shadow-2xl">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">
-                {editModalType === "username" ? "Edit username" : null}
-                {editModalType === "display" ? "Edit display name" : null}
-                {editModalType === "password" ? "Update password" : null}
-                {editModalType === "roles" ? "Manage roles" : null}
-              </h3>
-              <button
-                type="button"
-                className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white"
-                onClick={closeEditModal}
-              >
-                <HiOutlineXMark className="h-4 w-4" />
+      <EnvironmentSectionHeader title="Users" environment={active}
+        description="Who is in the current environment, and what each group can do." />
+      {active ? (
+        <>
+          <div role="tablist" aria-label="Users and groups" className="mb-4 flex gap-1 border-b border-white/10">
+            {tabs.map((item) => (
+              <button key={item.key} type="button" role="tab" aria-selected={shownTab === item.key} onClick={() => openTab(item.key)}
+                className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${shownTab === item.key ? "border-white text-white" : "border-transparent text-gray-400 hover:text-gray-200"}`}>
+                {item.label}
               </button>
-            </div>
-
-            <p className="mb-3 text-xs text-slate-400">User: {editUser.username}</p>
-
-            {editModalType === "username" ? (
-              <input
-                className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
-                value={usernameDraft}
-                onChange={(event) => setUsernameDraft(event.target.value)}
-                placeholder="username"
-                disabled={pendingAction === `username:${editUser.user_id}`}
-                autoFocus
-              />
-            ) : null}
-
-            {editModalType === "display" ? (
-              <input
-                className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
-                value={displayNameDraft}
-                onChange={(event) => setDisplayNameDraft(event.target.value)}
-                placeholder="Display name"
-                disabled={pendingAction === `display:${editUser.username}`}
-                autoFocus
-              />
-            ) : null}
-
-            {editModalType === "password" ? (
-              <input
-                type="password"
-                className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
-                value={passwordDraft}
-                onChange={(event) => setPasswordDraft(event.target.value)}
-                placeholder="password (min 6 chars)"
-                disabled={pendingAction === `password:${editUser.username}`}
-                autoFocus
-              />
-            ) : null}
-
-            {editModalType === "roles" ? (
-              <div className="rounded-lg border border-white/10 bg-white/5 p-3">
-                <label className="inline-flex items-center gap-2 text-sm text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={editUser.is_admin}
-                    disabled={pendingAction === `admin:${editUser.username}` || !currentIsAdmin || editUser.username === currentUsername}
-                    onChange={(event) => {
-                      void submitToggleAdmin(editUser, event.target.checked);
-                    }}
-                  />
-                  <span>Admin</span>
-                </label>
-                <p className="mt-2 text-xs text-slate-400">
-                  {editUser.is_admin ? "This user currently has admin privileges." : "This user currently has standard privileges."}
-                </p>
-                {editUser.username === currentUsername ? (
-                  <p className="mt-2 text-xs text-amber-300">You cannot change your own admin role while connected.</p>
-                ) : null}
-              </div>
-            ) : null}
-
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/15"
-                onClick={closeEditModal}
-              >
-                Cancel
-              </button>
-
-              {editModalType === "username" ? (
-                <button
-                  type="button"
-                  className="rounded-lg bg-white/90 px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-white disabled:opacity-60"
-                  disabled={pendingAction === `username:${editUser.user_id}` || !usernameDraft.trim()}
-                  onClick={() => {
-                    void submitRenameUser(editUser);
-                  }}
-                >
-                  {pendingAction === `username:${editUser.user_id}` ? "Saving..." : "Save"}
-                </button>
-              ) : null}
-
-              {editModalType === "display" ? (
-                <button
-                  type="button"
-                  className="rounded-lg bg-white/90 px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-white disabled:opacity-60"
-                  disabled={pendingAction === `display:${editUser.username}`}
-                  onClick={() => {
-                    void saveDisplayName(editUser);
-                  }}
-                >
-                  {pendingAction === `display:${editUser.username}` ? "Saving..." : "Save"}
-                </button>
-              ) : null}
-
-              {editModalType === "password" ? (
-                <button
-                  type="button"
-                  className="rounded-lg bg-white/90 px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-white disabled:opacity-60"
-                  disabled={pendingAction === `password:${editUser.username}` || passwordDraft.length < 6}
-                  onClick={() => {
-                    void submitPassword(editUser);
-                  }}
-                >
-                  {pendingAction === `password:${editUser.username}` ? "Saving..." : "Update"}
-                </button>
-              ) : null}
-
-              {editModalType === "roles" ? (
-                <button
-                  type="button"
-                  className="rounded-lg bg-white/90 px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-white"
-                  onClick={closeEditModal}
-                >
-                  Done
-                </button>
-              ) : null}
-            </div>
+            ))}
           </div>
-        </div>
+          {shownTab === "users" ? (
+            <MembersTab key={active.id} environment={active} groups={groups} onChanged={refreshAll} onLeft={() => void leaveActive()} />
+          ) : (
+            <GroupsTab key={active.id} environment={active} groups={groups} onChanged={refresh} onGroups={(next) => setLoadedGroups({ id: active.id, groups: next })} />
+          )}
+        </>
       ) : null}
     </>
   );
 };
 
 export const settingsSection: SettingsSectionDefinition = {
+  parameters: [
+    { label: "Environment members", find: "Users", keywords: "people roles admin member invite" },
+    { label: "Permission groups", find: "Groups", keywords: "permissions rights roles access read only" },
+  ],
   key: "users",
   label: "Users",
-  description: "Accounts, display names, passwords",
+  description: "People of the environment, invitations and permission groups",
   component: UsersSettingsSection,
   icon: HiOutlineUsers,
   color: {
-    border: "border-violet-500/70",
-    background: "bg-violet-500/40",
-    hover: { border: "hover:border-violet-400/30", background: "hover:bg-violet-400/30" },
-    idle: { border: "border-violet-500/20", background: "bg-violet-500/10" },
+    border: "border-emerald-500/70",
+    background: "bg-emerald-500/40",
+    hover: { border: "hover:border-emerald-400/30", background: "hover:bg-emerald-400/30" },
+    idle: { border: "border-emerald-500/20", background: "bg-emerald-500/10" },
   },
-  order: 10,
+  order: 3,
 };

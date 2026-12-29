@@ -1,20 +1,33 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { Transition } from "@headlessui/react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   HiOutlineArrowLeft,
   HiOutlineArrowRight,
   HiOutlineArrowUp,
   HiOutlineArrowPath,
   HiOutlineSquares2X2,
-  HiOutlineBars3,
   HiChevronRight,
   HiOutlineXMark,
+  HiOutlineMagnifyingGlass,
+  HiOutlineInformationCircle,
+  HiOutlineArrowDownTray,
+  HiOutlineArrowUpTray,
+  HiOutlineCube,
+  HiOutlineFolderPlus,
+  HiOutlinePlus,
+  HiOutlineServerStack,
+  HiOutlineArchiveBox,
+  HiOutlinePencilSquare,
+  HiOutlineLockClosed,
+  HiOutlineTrash,
+  HiOutlineLink,
 } from "react-icons/hi2";
-import { TbArrowsSort } from "react-icons/tb";
 import { FaFolder, FaFolderOpen, FaFile } from "react-icons/fa";
 import {
   listServerDirectory,
   readServerFile,
-  getServerFilesRoot,
+  getFileSpaces,
   deleteServerEntry,
   deleteServerEntries,
   renameServerEntry,
@@ -24,24 +37,48 @@ import {
   downloadServerEntry,
   downloadServerEntriesArchive,
   fetchServerFileBlob,
+  uploadServerFiles,
+  createServerDirectory,
   type ServerFileEntry,
 } from "../../api/files";
+import { ASSET_KIND_LABELS, assetHref, assetKindOf, fetchAssets, type AssetKind } from "../../api/assets";
+import { displayPath, fullPath, innerPath, isInside, normalizePath, spaceOf, type FileSpace } from "./spaces";
+import AssetBindingsDialog from "./AssetBindingsDialog";
+import { useAppHeader } from "../../components/Header/appHeader";
+import type { FilePickerProps } from "../../ui/FilePicker";
+import { useEnvironments } from "../../core/environments/context";
+import { isMapFile } from "../globe/annotations/mapFile";
 import { getPreferences } from "../../api/settings";
+import { revealInScrollArea } from "../../ui/scrollArea";
 import { useToast } from "../../hooks/useToast";
 import { ToastContainer } from "../../components/ToastContainer";
+import Button from "../../ui/Button";
+import AppToolbar from "../../ui/AppToolbar";
+import ScrollArea from "../../ui/ScrollArea";
+import SearchBar from "../../ui/SearchBar";
+import ShortcutKey from "../../ui/ShortcutKey";
+import IconButton from "../../ui/IconButton";
+import EmptyState from "../../ui/EmptyState";
+import Skeleton from "../../ui/Skeleton";
+import Modal from "../../ui/Modal";
+import { useContextMenu } from "../../ui/useContextMenu";
+import Input from "../../components/Input";
+import ViewModeControl, { type ViewMode } from "../../ui/ViewModeControl";
+import RemoteFileModal from "./RemoteFileModal";
+import { canPreview, useMediaViewer, type MediaItem } from "../../components/MediaViewer/context";
+import { environmentStorage } from "../../core/environments/storage";
 
-type SortMode = "name" | "updated" | "size";
-type ViewMode = "list" | "grid";
+type SortMode = "name" | "updated" | "size" | "type";
+const KIND_ORDER: AssetKind[] = ["model", "image", "video", "audio", "document", "other"];
 type PreviewKind = "none" | "text" | "image" | "pdf" | "unsupported" | "too-large";
 type ContextMenuState = { x: number; y: number; entryPath: string } | null;
-type ModalState = "none" | "confirm-delete" | "rename" | "permissions" | "compress";
+type ModalState = "none" | "confirm-delete" | "rename" | "permissions" | "compress" | "mkdir";
 
-function normalizePath(input: string): string {
-  if (!input.trim()) return "/";
-  const cleaned = input.replace(/\\/g, "/").replace(/\/+/g, "/");
-  if (cleaned === "/") return "/";
-  return cleaned.startsWith("/") ? cleaned.replace(/\/+$/, "") || "/" : `/${cleaned.replace(/\/+$/, "")}`;
-}
+/** Last folder open in Files, reopened next time (unless a ?path= link says otherwise). */
+const LAST_PATH_KEY = "files_last_path";
+
+/** Previews are read whole: a file of a remote server is only fetched by itself up to this size (opening it is not limited). */
+const REMOTE_PREVIEW_MB = 20;
 
 function getParentPath(path: string): string {
   const normalized = normalizePath(path);
@@ -94,19 +131,6 @@ function getPreviewKind(entry: ServerFileEntry): PreviewKind {
   return "unsupported";
 }
 
-function Backdrop({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
-  return (
-    <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
 type ActionModalProps = {
   title: string;
   subtitle: string;
@@ -131,73 +155,45 @@ function ActionModal({
   children,
 }: ActionModalProps) {
   return (
-    <Backdrop onClose={onClose}>
-      <div className="w-full max-w-lg rounded-xl border border-white/10 bg-zinc-950/95 p-5 shadow-2xl">
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-white">{title}</h3>
-            <p className="mt-1 text-xs text-slate-400">{subtitle}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
-            aria-label="Close dialog"
-          >
-            <HiOutlineXMark className="h-5 w-5" />
-          </button>
-        </div>
-
+    <Modal open title={title} size="sm" busy={busy} onClose={onClose}>
+      <p className="text-xs leading-relaxed text-neutral-400">{subtitle}</p>
+      <form onSubmit={(event) => { event.preventDefault(); if (!submitDisabled && !busy) onSubmit(); }}>
         <div className="space-y-3">{children}</div>
-
         <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10"
-            disabled={busy}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={submitDisabled || busy}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-              danger
-                ? "bg-red-500/80 text-white hover:bg-red-500"
-                : "bg-white text-zinc-900 hover:bg-white/90"
-            }`}
-          >
-            {busy ? "Working..." : submitLabel}
-          </button>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button type="submit" variant={danger ? "destructive" : "primary"} disabled={submitDisabled} loading={busy}>
+            {submitLabel}
+          </Button>
         </div>
-      </div>
-    </Backdrop>
+      </form>
+    </Modal>
   );
 }
 
 export default function FilesPage() {
   const { toasts, showToast, removeToast } = useToast();
+  const mediaViewer = useMediaViewer();
+  const goTo = useNavigate();
+  const { isAppEnabled, active, canSet } = useEnvironments();
 
   const [nav, setNav] = useState<{ history: string[]; index: number }>({ history: ["/"], index: 0 });
+  /** Assets first, then the servers of Sources; null until they are read. */
+  const [spaces, setSpaces] = useState<FileSpace[] | null>(null);
   const currentPath = nav.history[nav.index];
+  const ready = spaces !== null;
+  const assetsPath = spaces?.[0].path ?? null;
+  /** The space holding the current folder: breadcrumbs, "up" and the path bar stay inside it. */
+  const space = useMemo(() => spaces && (spaceOf(spaces, currentPath) ?? spaces[0]), [spaces, currentPath]);
+  const base = space?.path ?? null;
+  const inAssets = base !== null && base === assetsPath;
+  const shown = (path: string) => displayPath(spaces ?? [], path);
   const canGoBack = nav.index > 0;
   const canGoForward = nav.index < nav.history.length - 1;
-  const canGoUp = currentPath !== "/";
-
-  useEffect(() => {
-    void getServerFilesRoot()
-      .then((root) => {
-        setNav({ history: [root], index: 0 });
-      })
-      .catch(() => {
-        // keep fallback
-      });
-  }, []);
+  const canGoUp = base !== null && currentPath !== base;
 
   const navigate = (path: string) => {
     const normalized = normalizePath(path);
+    setFilter("");
     setNav((prev) => ({
       history: [...prev.history.slice(0, prev.index + 1), normalized],
       index: prev.index + 1,
@@ -207,11 +203,68 @@ export default function FilesPage() {
   const [entries, setEntries] = useState<ServerFileEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedEntryPath, setSelectedEntryPath] = useState<string | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const [filter, setFilter] = useState("");
+  /** Files of one kind only (3D models, images…); folders always show. */
+  const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
+  const [newFolderName, setNewFolderName] = useState("");
+  /** The model or image of Assets whose data bindings are being edited. */
+  const [bindingAsset, setBindingAsset] = useState<{ path: string; kind: AssetKind } | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const [, setSearchParams] = useSearchParams();
+  // A ref keeps loadRoot stable: setSearchParams may change identity with each URL change.
+  const setSearchParamsRef = useRef(setSearchParams);
+  useEffect(() => { setSearchParamsRef.current = setSearchParams; }, [setSearchParams]);
+  const linkedPath = useRef(new URLSearchParams(window.location.search).get("path"));
+
+  /** Only the last load counts: an earlier one would drop the linked folder it no longer shows. */
+  const loadId = useRef(0);
+  const loadRoot = useCallback(async () => {
+    const id = ++loadId.current;
+    try {
+      setLoading(true);
+      setError(null);
+      const loaded = await getFileSpaces();
+      const available: FileSpace[] = [{ path: loaded.assets, name: "Assets" }, ...loaded.sources];
+      const root = loaded.assets;
+      // Start in the linked folder (?path=, e.g. "Open in Files"), else the last one, else Assets.
+      // A linked folder without leading slash is one of Assets (the folder of a Graph Files output).
+      const linked = linkedPath.current && !linkedPath.current.startsWith("/") ? `${root}/${linkedPath.current}` : linkedPath.current;
+      const candidates = [linked, environmentStorage.getItem(LAST_PATH_KEY)]
+        .filter((value): value is string => Boolean(value))
+        .map(normalizePath)
+        .filter((value) => spaceOf(available, value) && value !== root);
+      let start = root;
+      for (const candidate of candidates) {
+        // A server may take long to answer, or be down: its folder opens and tells so.
+        const reachable = !isInside(root, candidate) || await listServerDirectory(candidate).then(() => true, () => false);
+        if (reachable) { start = candidate; break; }
+      }
+      if (id !== loadId.current) return;
+      if (linkedPath.current) {
+        linkedPath.current = null;
+        setSearchParamsRef.current((prev) => { const next = new URLSearchParams(prev); next.delete("path"); return next; }, { replace: true });
+      }
+      setNav({ history: start === root ? [root] : [root, start], index: start === root ? 0 : 1 });
+      setSpaces(available);
+    } catch (err) {
+      if (id !== loadId.current) return;
+      setError(err instanceof Error ? err.message : "Files could not be opened.");
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRoot();
+  }, [loadRoot]);
+
+  useEffect(() => {
+    if (ready) environmentStorage.setItem(LAST_PATH_KEY, currentPath);
+  }, [currentPath, ready]);
 
   const [previewKind, setPreviewKind] = useState<PreviewKind>("none");
   const [previewText, setPreviewText] = useState("");
@@ -269,9 +322,12 @@ export default function FilesPage() {
 
   const [modalState, setModalState] = useState<ModalState>("none");
   const [modalPaths, setModalPaths] = useState<string[]>([]);
+  /** Delete dialog: also remove the originals behind symbolic links (e.g. a folder collected by a graph). */
+  const [deleteOriginals, setDeleteOriginals] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [permissionsValue, setPermissionsValue] = useState("755");
   const [compressName, setCompressName] = useState("");
+  const [remoteDialog, setRemoteDialog] = useState<{ entry?: ServerFileEntry } | null>(null);
 
   useEffect(() => {
     void getPreferences()
@@ -288,36 +344,38 @@ export default function FilesPage() {
   }, []);
 
   useEffect(() => {
-    if (!pathBarEditing) {
+    if (!pathBarEditing || !space) {
       setSuggestions([]);
       setSuggestionIdx(-1);
       return;
     }
     const val = pathBarValue.replace(/\\/g, "/");
     const lastSlash = val.lastIndexOf("/");
-    const parentDir = lastSlash <= 0 ? "/" : val.slice(0, lastSlash);
     const fragment = val.slice(lastSlash + 1);
+    const parentDir = fullPath(space, val.slice(0, Math.max(0, lastSlash)));
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const data = await listServerDirectory(parentDir);
+        if (cancelled) return;
         const dirs = data.filter((e) => e.isDirectory && e.name.toLowerCase().startsWith(fragment.toLowerCase()));
         setSuggestions(dirs.map((e) => ({ name: e.name, path: e.path })));
         setSuggestionIdx(-1);
       } catch {
-        setSuggestions([]);
+        if (!cancelled) setSuggestions([]);
       }
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [pathBarValue, pathBarEditing]);
+    }, space.protocol ? 400 : 150);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [pathBarValue, pathBarEditing, space]);
 
   const acceptSuggestion = useCallback((p: string) => {
-    const filled = p.endsWith("/") ? p : `${p}/`;
-    setPathBarValue(filled);
+    if (!space) return;
+    setPathBarValue(`${innerPath(space, p)}/`);
     setPathBarError(false);
     setSuggestions([]);
     setSuggestionIdx(-1);
     pathInputRef.current?.focus();
-  }, []);
+  }, [space]);
 
   const navigateToSuggestion = useCallback(async (p: string) => {
     try {
@@ -334,9 +392,9 @@ export default function FilesPage() {
 
   const cancelPathBar = useCallback(() => {
     setPathBarEditing(false);
-    setPathBarValue(currentPath);
+    setPathBarValue(space ? innerPath(space, currentPath) : "");
     setPathBarError(false);
-  }, [currentPath]);
+  }, [currentPath, space]);
 
   const handlePathBarBlur = useCallback(() => {
     setTimeout(() => {
@@ -348,7 +406,6 @@ export default function FilesPage() {
 
   useEffect(() => {
     if (!pathBarEditing) {
-      setPathBarValue(currentPath);
       setPathBarError(false);
       requestAnimationFrame(() => {
         if (breadcrumbsRef.current) {
@@ -358,21 +415,33 @@ export default function FilesPage() {
     }
   }, [currentPath, pathBarEditing]);
 
+  /** The folder on screen: an answer that comes after leaving it is dropped (a remote server may be slow). */
+  const openPath = useRef(currentPath);
+  openPath.current = currentPath;
   const refresh = useCallback(async () => {
+    if (!ready) {
+      await loadRoot();
+      return;
+    }
     try {
       setLoading(true);
       setError(null);
       const data = await listServerDirectory(currentPath);
+      if (openPath.current !== currentPath) return;
       setEntries(data);
+      // What was renamed or deleted is no longer selected.
+      setSelectedPaths((previous) => previous.filter((item) => data.some((entry) => entry.path === item)));
     } catch (err) {
+      if (openPath.current !== currentPath) return;
       setError(err instanceof Error ? err.message : "Cannot refresh.");
       setEntries([]);
     } finally {
-      setLoading(false);
+      if (openPath.current === currentPath) setLoading(false);
     }
-  }, [currentPath]);
+  }, [currentPath, ready, loadRoot]);
 
   useEffect(() => {
+    if (!ready) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -381,7 +450,6 @@ export default function FilesPage() {
         const data = await listServerDirectory(currentPath);
         if (!cancelled) {
           setEntries(data);
-          setSelectedEntryPath(null);
           setSelectedPaths([]);
           setSelectionAnchorIndex(null);
           setContextMenu(null);
@@ -399,23 +467,30 @@ export default function FilesPage() {
     return () => {
       cancelled = true;
     };
-  }, [currentPath]);
+  }, [currentPath, ready]);
 
   const hiddenEntries = useMemo(() => entries.filter((e) => e.name.startsWith(".")), [entries]);
 
   const sortedEntries = useMemo(() => {
-    const visible = showHidden ? entries : entries.filter((e) => !e.name.startsWith("."));
+    const visible = entries.filter((entry) =>
+      (showHidden || !entry.name.startsWith(".")) && entry.name.toLowerCase().includes(filter.trim().toLowerCase())
+      && (kindFilter === "all" || entry.isDirectory || assetKindOf(entry.name) === kindFilter),
+    );
     const cloned = [...visible];
     cloned.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
       if (sortMode === "size") return b.size - a.size || a.name.localeCompare(b.name);
+      if (sortMode === "type" && !a.isDirectory) {
+        return KIND_ORDER.indexOf(assetKindOf(a.name)) - KIND_ORDER.indexOf(assetKindOf(b.name))
+          || (a.name.split(".").pop() ?? "").localeCompare(b.name.split(".").pop() ?? "") || a.name.localeCompare(b.name);
+      }
       if (sortMode === "updated") {
-        return new Date(b.modified).getTime() - new Date(a.modified).getTime() || a.name.localeCompare(b.name);
+        return (Date.parse(b.modified) || 0) - (Date.parse(a.modified) || 0) || a.name.localeCompare(b.name);
       }
       return a.name.localeCompare(b.name);
     });
     return cloned;
-  }, [entries, sortMode, showHidden]);
+  }, [entries, sortMode, showHidden, filter, kindFilter]);
 
   const entryIndexByPath = useMemo(() => {
     const map = new Map<string, number>();
@@ -430,24 +505,20 @@ export default function FilesPage() {
   }, [entries]);
 
   const breadcrumbs = useMemo(() => {
-    const normalized = normalizePath(currentPath);
-    if (normalized === "/") return [{ label: "/", path: "/" }];
-    const parts = normalized.split("/").filter(Boolean);
+    if (!space) return [];
+    const parts = innerPath(space, currentPath).split("/").filter(Boolean);
     return [
-      { label: "/", path: "/" },
-      ...parts.map((part, i) => ({ label: part, path: `/${parts.slice(0, i + 1).join("/")}` })),
+      { label: space.name, path: space.path },
+      ...parts.map((part, i) => ({ label: part, path: `${space.path}/${parts.slice(0, i + 1).join("/")}` })),
     ];
-  }, [currentPath]);
+  }, [currentPath, space]);
 
-  const selectedEntry = sortedEntries.find((e) => e.path === selectedEntryPath) ?? null;
+  const selectedEntry = selectedPaths.length === 1 ? entriesByPath.get(selectedPaths[0]) ?? null : null;
   const selectedCount = selectedPaths.length;
-  const selectedActionPaths = selectedPaths.length > 0
-    ? selectedPaths
-    : selectedEntryPath
-    ? [selectedEntryPath]
-    : [];
+  const selectedActionPaths = selectedPaths;
 
-  const previewMaxBytes = useMemo(() => previewMaxMb * 1024 * 1024, [previewMaxMb]);
+  const previewLimitMb = inAssets ? previewMaxMb : Math.min(previewMaxMb, REMOTE_PREVIEW_MB);
+  const previewMaxBytes = previewLimitMb * 1024 * 1024;
 
   useEffect(() => {
     if (previewObjectUrlRef.current) {
@@ -542,9 +613,6 @@ export default function FilesPage() {
     const closeOnEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setContextMenu(null);
-        if (modalState !== "none") {
-          setModalState("none");
-        }
       }
     };
 
@@ -559,7 +627,7 @@ export default function FilesPage() {
       document.removeEventListener("scroll", closeContext, true);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [modalState]);
+  }, []);
 
   const runAction = async (task: () => Promise<void>, successMessage: string) => {
     try {
@@ -589,6 +657,7 @@ export default function FilesPage() {
     if (paths.length === 0) return;
     setContextMenu(null);
     setModalPaths(paths);
+    setDeleteOriginals(false);
 
     if (type === "rename") {
       const entry = entriesByPath.get(paths[0]);
@@ -597,7 +666,8 @@ export default function FilesPage() {
 
     if (type === "permissions") {
       const entry = entriesByPath.get(paths[0]);
-      setPermissionsValue(entry?.permissions ?? "755");
+      // A server does not always tell them.
+      setPermissionsValue(entry && /^[0-7]{3,4}$/.test(entry.permissions) ? entry.permissions : entry?.isDirectory === false ? "644" : "755");
     }
 
     if (type === "compress") {
@@ -608,7 +678,8 @@ export default function FilesPage() {
   };
 
   const activatePathBar = () => {
-    setPathBarValue(currentPath);
+    if (!space) return;
+    setPathBarValue(innerPath(space, currentPath));
     setPathBarEditing(true);
     setTimeout(() => {
       pathInputRef.current?.select();
@@ -616,7 +687,8 @@ export default function FilesPage() {
   };
 
   const commitPathBar = async () => {
-    const target = normalizePath(pathBarValue);
+    if (!space) return;
+    const target = fullPath(space, pathBarValue);
     if (target === currentPath) {
       setPathBarEditing(false);
       setPathBarError(false);
@@ -633,7 +705,6 @@ export default function FilesPage() {
   };
 
   const clearSelection = () => {
-    setSelectedEntryPath(null);
     setSelectedPaths([]);
     setSelectionAnchorIndex(null);
   };
@@ -648,7 +719,6 @@ export default function FilesPage() {
     const rangePaths = sortedEntries.slice(from, to + 1).map((entry) => entry.path);
 
     setSelectedPaths(rangePaths);
-    setSelectedEntryPath(targetPath);
   };
 
   const toggleEntrySelection = (entryPath: string, checked?: boolean) => {
@@ -659,7 +729,6 @@ export default function FilesPage() {
       if (!shouldAdd && has) return prev.filter((p) => p !== entryPath);
       return prev;
     });
-    setSelectedEntryPath(entryPath);
     const idx = entryIndexByPath.get(entryPath);
     if (typeof idx === "number") {
       setSelectionAnchorIndex(idx);
@@ -667,7 +736,7 @@ export default function FilesPage() {
   };
 
   const selectOnly = (entryPath: string) => {
-    setSelectedEntryPath(entryPath);
+    setShowDetails(true);
     setSelectedPaths([entryPath]);
     const idx = entryIndexByPath.get(entryPath);
     if (typeof idx === "number") {
@@ -681,6 +750,7 @@ export default function FilesPage() {
     opts?: { allowToggle?: boolean },
   ) => {
     if (dragRef.current.moved) return;
+    if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
 
     const idx = entryIndexByPath.get(entryPath);
     if (idx === undefined) return;
@@ -723,7 +793,6 @@ export default function FilesPage() {
       }
       return prev.filter((p) => p !== entryPath);
     });
-    setSelectedEntryPath(entryPath);
   };
 
   const continueDragSelect = (entryPath: string) => {
@@ -752,13 +821,39 @@ export default function FilesPage() {
     });
   };
 
+  const { openAt: openFolderMenuAt, menu: folderMenu } = useContextMenu("Folder actions");
+  const openNewFolder = () => { setNewFolderName(""); setModalState("mkdir"); };
+  /** Right click on the empty part of the list; entries handle (and prevent) theirs first. */
+  const handleFolderContextMenu = (event: React.MouseEvent) => {
+    if (event.defaultPrevented || loading || error || actionBusy || !ready) return;
+    setContextMenu(null);
+    openFolderMenuAt(event, [{ label: "New folder", icon: <HiOutlineFolderPlus />, onSelect: openNewFolder }]);
+  };
+
+  // Previewable files of the current folder, in display order, so the viewer can browse them with ←/→.
+  const previewableEntries = useMemo<MediaItem[]>(() => sortedEntries
+    .filter((entry) => !entry.isDirectory && canPreview(entry.name, "files"))
+    .map((entry) => ({ source: "files", path: entry.path, name: entry.name, size: entry.size })), [sortedEntries]);
+
+  const openInViewer = (entry: ServerFileEntry): boolean => {
+    // Annotated maps open where they are drawn.
+    if (isMapFile(entry.name) && isAppEnabled("globe")) {
+      goTo(`/globe?map=${encodeURIComponent(entry.path)}`);
+      return true;
+    }
+    const index = previewableEntries.findIndex((item) => item.path === entry.path);
+    if (index < 0) return false;
+    mediaViewer.open(previewableEntries, index, { onChange: () => void refresh() });
+    return true;
+  };
+
   const handleOpen = (entry: ServerFileEntry) => {
     if (entry.isDirectory) {
       navigate(normalizePath(entry.path));
       return;
     }
-    setSelectedEntryPath(entry.path);
     setSelectedPaths([entry.path]);
+    if (!openInViewer(entry)) setShowDetails(true);
   };
 
   const handleDownload = (paths: string[]) => {
@@ -772,16 +867,31 @@ export default function FilesPage() {
     }, `${paths.length} item(s) downloaded`);
   };
 
+  /** Selected symbolic links pointing to a file (the delete dialog can remove those originals too). */
+  const modalLinks = modalPaths.map((item) => entriesByPath.get(item)).filter((entry): entry is ServerFileEntry => !!entry?.linkTarget && !entry.isDirectory);
+  const deletedLabel = (count: number, originals: number) =>
+    `${count} item(s) deleted${originals ? `, with ${originals} original file(s)` : ""}`;
+
   const submitDelete = () => {
     if (modalPaths.length === 0) return;
     void runAction(async () => {
+      const options = { originals: deleteOriginals && modalLinks.length > 0 };
       if (modalPaths.length === 1) {
-        await deleteServerEntry(modalPaths[0]);
+        await deleteServerEntry(modalPaths[0], options);
       } else {
-        await deleteServerEntries(modalPaths);
+        await deleteServerEntries(modalPaths, options);
       }
       clearSelection();
-    }, `${modalPaths.length} item(s) deleted`);
+    }, deletedLabel(modalPaths.length, deleteOriginals ? modalLinks.length : 0));
+  };
+
+  const submitNewFolder = () => {
+    const name = newFolderName.trim();
+    if (!name || name.includes("/") || name === "." || name === "..") return;
+    void runAction(async () => {
+      await createServerDirectory(`${currentPath.replace(/\/+$/, "")}/${name}`);
+      setNewFolderName("");
+    }, "Folder created");
   };
 
   const submitRename = () => {
@@ -823,59 +933,178 @@ export default function FilesPage() {
     }, "Archive created");
   };
 
-  const SORT_LABELS: Record<SortMode, string> = { name: "Name", updated: "Date", size: "Size" };
-  const SORT_ORDER: SortMode[] = ["name", "updated", "size"];
-  const nextSort = () => setSortMode((m) => SORT_ORDER[(SORT_ORDER.indexOf(m) + 1) % SORT_ORDER.length]);
+  // Spaces of Files, switched from the picker of the top bar: Assets and the servers added in Sources.
+  const reloadSpaces = useCallback(() => {
+    void getFileSpaces().then((loaded) => setSpaces([{ path: loaded.assets, name: "Assets" }, ...loaded.sources]), () => undefined);
+  }, []);
+  const canAddSource = canSet("sources");
+  const spacePicker = useMemo((): FilePickerProps | undefined => !spaces ? undefined : {
+    label: "Locations", placeholder: "Assets", onOpen: reloadSpaces,
+    sections: [
+      { id: "assets", label: "Assets", icon: <HiOutlineCube /> },
+      { id: "sources", label: "Sources", icon: <HiOutlineServerStack /> },
+    ],
+    items: spaces.map(({ path, name, protocol }) => protocol
+      ? { id: path, name, section: "sources", icon: <HiOutlineServerStack />, color: "#67e8f9", detail: protocol.toUpperCase(), keywords: `${protocol} server remote` }
+      : { id: path, name, section: "assets", icon: <HiOutlineCube />, color: "#a78bfa", detail: "3D models, images, tables and media used by the apps" }),
+    selected: base ? [base] : [],
+    onSelect: (id) => { if (id !== base) navigate(id); },
+    ...(canAddSource ? { actions: [{ label: "Add an FTP or SFTP server", icon: <HiOutlinePlus />, onSelect: () => goTo("/sources?add=sftp") }] } : {}),
+  }, [spaces, base, reloadSpaces, canAddSource, goTo]);
+  useAppHeader(useMemo(() => ({ picker: spacePicker }), [spacePicker]));
+
+  // Uploads: the Upload button, Ctrl/⌘+U, or files dropped on the list; into the folder shown.
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const uploadFiles = async (files: File[]) => {
+    if (!files.length || uploading || !ready) return;
+    setUploading(true);
+    try {
+      const created = await uploadServerFiles(currentPath, files);
+      await refresh();
+      setSelectedPaths(created);
+      const renamed = created.filter((item, index) => item.split("/").pop() !== files[index]?.name).length;
+      showToast({ type: "success", title: `${created.length} file${created.length > 1 ? "s" : ""} uploaded`,
+        subtitle: renamed ? `${renamed} renamed: a file with the same name was already there.` : undefined, duration: 3500 });
+    } catch (err) {
+      showToast({ type: "error", title: "Upload failed", subtitle: err instanceof Error ? err.message : "Unknown error", duration: 5000 });
+    } finally {
+      setUploading(false);
+      if (uploadInput.current) uploadInput.current.value = "";
+    }
+  };
+  const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes("Files");
+  const dropHandlers = {
+    onDragEnter: (event: React.DragEvent) => { if (!hasFiles(event)) return; event.preventDefault(); dragDepth.current++; setDragging(true); },
+    onDragOver: (event: React.DragEvent) => { if (!hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; },
+    onDragLeave: (event: React.DragEvent) => { if (!hasFiles(event)) return; dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); },
+    onDrop: (event: React.DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      dragDepth.current = 0;
+      setDragging(false);
+      void uploadFiles(Array.from(event.dataTransfer.files));
+    },
+  };
+  /** Copies the signed link an app (or an <img>) loads an asset from. */
+  const copyAssetLink = async (filePath: string) => {
+    try {
+      const relative = filePath.slice((assetsPath ?? "").length + 1);
+      const { assets } = await fetchAssets();
+      const asset = assets.find((item) => item.path === relative);
+      if (!asset) throw new Error("Only files of Assets (not model parts such as .bin, nor hidden files) have a link.");
+      const href = new URL(assetHref(asset), window.location.origin).toString();
+      await navigator.clipboard.writeText(href);
+      showToast({ type: "success", title: "Asset link copied", subtitle: asset.path, duration: 3000 });
+    } catch (err) {
+      showToast({ type: "error", title: "No link for this file", subtitle: err instanceof Error ? err.message : "Unknown error", duration: 5000 });
+    }
+  };
+
+  const handleShortcut = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "u"
+      && !event.repeat && modalState === "none" && !remoteDialog && ready) {
+      event.preventDefault();
+      uploadInput.current?.click();
+      return;
+    }
+    if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+      event.ctrlKey || event.metaKey || event.altKey || actionBusy || loading || modalState !== "none" || remoteDialog) return;
+
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.isContentEditable ||
+      target.closest('input:not([type="checkbox"]):not([type="radio"]), textarea, select, [role="textbox"], [role="dialog"], [role="alertdialog"]'))) return;
+    if (selectedActionPaths.length === 0) return;
+
+    switch (event.key.toLowerCase()) {
+      case "d":
+        handleDownload(selectedActionPaths);
+        break;
+      case "delete":
+        openModal("confirm-delete", selectedActionPaths);
+        break;
+      case "r":
+        if (selectedActionPaths.length !== 1) return;
+        openModal("rename", selectedActionPaths);
+        break;
+      case "c":
+        openModal("compress", selectedActionPaths);
+        break;
+      case "p":
+        openModal("permissions", selectedActionPaths);
+        break;
+      case "escape":
+        clearSelection();
+        setContextMenu(null);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
+
+  const navigationButtonClass = "border-transparent text-neutral-400 enabled:hover:bg-white/10 enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+  const allSelected = sortedEntries.length > 0 && sortedEntries.every((entry) => selectedPaths.includes(entry.path));
+  const selectedEntries = entries.filter((entry) => selectedPaths.includes(entry.path));
+  const selectedSize = selectedEntries.reduce((total, entry) => total + (entry.isDirectory ? 0 : entry.size), 0);
 
   return (
-    <div className="flex h-full w-full flex-col bg-zinc-950 text-sm text-slate-200">
+    <div onKeyDown={handleShortcut} className="flex h-full min-h-0 w-full min-w-0 flex-col bg-black text-sm text-neutral-200 [&_button:focus-visible]:outline [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-offset-2 [&_button:focus-visible]:outline-white/60">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
 
-      <div className="flex shrink-0 items-center gap-1 border-b border-zinc-800 bg-zinc-900 px-2 py-1.5">
-        <button
-          className="rounded p-1.5 text-slate-400 hover:bg-zinc-700 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
-          onClick={() => setNav((prev) => ({ ...prev, index: prev.index - 1 }))}
+      <AppToolbar title="Files" className="pt-1.5">
+        <SearchBar label="Filter this folder" className="min-w-40 flex-1"
+          placeholder="Filter this folder..." value={filter}
+          onChange={(event) => { setFilter(event.target.value); clearSelection(); }} />
+        <div role="group" aria-label="Directory navigation" className="flex shrink-0 items-center gap-1">
+        <IconButton
+          icon={<HiOutlineArrowLeft />}
+          className={navigationButtonClass}
+          onClick={() => { setFilter(""); setNav((prev) => ({ ...prev, index: prev.index - 1 })); }}
           disabled={!canGoBack}
           title="Back"
-        >
-          <HiOutlineArrowLeft className="h-4 w-4" />
-        </button>
-        <button
-          className="rounded p-1.5 text-slate-400 hover:bg-zinc-700 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
-          onClick={() => setNav((prev) => ({ ...prev, index: prev.index + 1 }))}
+          aria-label="Back"
+        />
+        <IconButton
+          icon={<HiOutlineArrowRight />}
+          className={navigationButtonClass}
+          onClick={() => { setFilter(""); setNav((prev) => ({ ...prev, index: prev.index + 1 })); }}
           disabled={!canGoForward}
           title="Forward"
-        >
-          <HiOutlineArrowRight className="h-4 w-4" />
-        </button>
-        <button
-          className="rounded p-1.5 text-slate-400 hover:bg-zinc-700 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+          aria-label="Forward"
+        />
+        <IconButton
+          icon={<HiOutlineArrowUp />}
+          className={navigationButtonClass}
           onClick={() => {
             if (canGoUp) navigate(getParentPath(currentPath));
           }}
           disabled={!canGoUp}
           title="Parent directory"
-        >
-          <HiOutlineArrowUp className="h-4 w-4" />
-        </button>
-
-        <div className="mx-1 h-5 w-px bg-zinc-700" />
+          aria-label="Parent directory"
+        />
+        </div>
 
         <div
-          className={`relative flex flex-1 min-w-0 cursor-text items-center rounded border px-2 py-1 transition-colors ${
+          className={`relative flex min-w-24 flex-[2_1_12rem] cursor-text items-center rounded-md border px-2 py-1.5 transition-colors ${
             pathBarError
               ? "border-red-500/60 bg-red-950/40"
               : pathBarEditing
-              ? "border-blue-500/50 bg-zinc-800"
-              : "border-zinc-700 bg-zinc-800 hover:border-zinc-600"
+              ? "border-white/40 bg-white/5"
+              : "border-white/15 bg-white/5 hover:border-neutral-600"
           }`}
           onClick={!pathBarEditing ? activatePathBar : undefined}
         >
           {pathBarEditing ? (
             <>
+              <span className="mr-1.5 max-w-32 shrink-0 truncate text-xs text-neutral-400">{space?.name}</span>
               <input
                 ref={pathInputRef}
-                className="min-w-0 flex-1 bg-transparent text-xs text-slate-100 outline-none"
+                aria-label="Directory path"
+                aria-invalid={pathBarError}
+                className="min-w-0 flex-1 bg-transparent text-xs text-neutral-100 outline-none"
                 value={pathBarValue}
                 onChange={(e) => {
                   setPathBarValue(e.target.value);
@@ -915,14 +1144,16 @@ export default function FilesPage() {
               />
               {pathBarError && <span className="ml-2 shrink-0 text-xs text-red-400">Path not found</span>}
               {suggestions.length > 0 && (
-                <div className="absolute left-0 top-full z-50 mt-0.5 max-h-56 w-full overflow-auto rounded border border-zinc-700 bg-zinc-900 shadow-xl shadow-black/60">
+                <div className="absolute left-0 top-full z-50 mt-0.5 w-full overflow-hidden rounded border border-white/15 bg-black shadow-xl shadow-black/60">
+                  <ScrollArea label="Folder suggestions" className="max-h-56" focusable={false}>
                   {suggestions.map((s, i) => (
                     <button
                       key={s.path}
+                      ref={i === suggestionIdx ? revealInScrollArea : undefined}
                       className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs transition-colors ${
                         i === suggestionIdx
-                          ? "bg-blue-500/15 text-slate-100"
-                          : "text-slate-400 hover:bg-zinc-800 hover:text-slate-200"
+                          ? "bg-white/10 text-neutral-100"
+                          : "text-neutral-400 hover:bg-white/5 hover:text-neutral-200"
                       }`}
                       onMouseDown={(e) => {
                         e.preventDefault();
@@ -934,24 +1165,24 @@ export default function FilesPage() {
                     >
                       <FaFolder className="shrink-0 text-white/50" />
                       <span className="flex-1 truncate font-mono">{s.name}</span>
-                      <span className="shrink-0 text-[10px] text-zinc-600">open</span>
+                      <span className="shrink-0 text-[10px] text-neutral-400">open</span>
                     </button>
                   ))}
+                  </ScrollArea>
                 </div>
               )}
             </>
           ) : (
-            <div
-              ref={breadcrumbsRef}
-              className="flex min-w-0 flex-1 items-center gap-0 overflow-x-auto text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            >
+            <ScrollArea label="Current folder" scrollRef={breadcrumbsRef} inertia={false} hideScrollbar focusable={false}
+              className="min-w-0 flex-1" contentClassName="flex items-center text-xs">
               {breadcrumbs.map((crumb, i) => (
                 <span key={crumb.path} className="flex shrink-0 items-center">
-                  {i > 0 && <HiChevronRight className="h-3 w-3 text-zinc-600" />}
+                  {i > 0 && <HiChevronRight className="h-3 w-3 text-neutral-400" />}
                   <button
-                    className="rounded px-1 py-0.5 text-slate-300 hover:bg-zinc-700 hover:text-white"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
+                    className="rounded px-1 py-0.5 text-neutral-300 hover:bg-white/10 hover:text-white"
+                    aria-current={i === breadcrumbs.length - 1 ? "page" : undefined}
+                    onClick={(e) => {
+                      e.stopPropagation();
                       navigate(crumb.path);
                     }}
                   >
@@ -959,149 +1190,212 @@ export default function FilesPage() {
                   </button>
                 </span>
               ))}
-            </div>
+            </ScrollArea>
           )}
         </div>
 
-        <div className="mx-1 h-5 w-px bg-zinc-700" />
+        <Button size="sm" variant="secondary" disabled={loading || actionBusy || !ready}
+          title="New folder here" onClick={openNewFolder}>
+          <HiOutlineFolderPlus aria-hidden="true" className="h-4 w-4" /> New folder</Button>
 
-        <button
-          className="rounded p-1.5 text-slate-400 hover:bg-zinc-700 hover:text-slate-100"
+        <input ref={uploadInput} type="file" multiple hidden aria-hidden="true" tabIndex={-1}
+          onChange={(event) => void uploadFiles(Array.from(event.target.files ?? []))} />
+        <Button size="sm" variant="secondary" disabled={loading || actionBusy || uploading || !ready} loading={uploading}
+          title="Upload files into this folder (Ctrl+U), or drop them on the list" aria-keyshortcuts="Control+U Meta+U"
+          onClick={() => uploadInput.current?.click()}><HiOutlineArrowUpTray aria-hidden="true" className="h-4 w-4" /> Upload</Button>
+
+        <Button size="sm" variant="secondary" disabled={loading || actionBusy || !ready}
+          onClick={() => setRemoteDialog({})}><HiOutlineArrowDownTray aria-hidden="true" className="h-4 w-4" /> Remote file</Button>
+
+        <label className="flex shrink-0 items-center gap-2 text-xs text-neutral-400">
+          <span className="sr-only">Sort</span>
+          <select
+            aria-label="Sort files"
+            value={sortMode}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === "name" || value === "updated" || value === "size" || value === "type") setSortMode(value);
+            }}
+            className="rounded-md border border-white/15 bg-black px-2 py-2 text-xs text-neutral-200 focus-visible:outline focus-visible:outline-white/60"
+          >
+            <option value="name">Name A-Z</option>
+            <option value="updated">Newest first</option>
+            <option value="size">Largest first</option>
+            <option value="type">Type</option>
+          </select>
+        </label>
+        <label className="flex shrink-0 items-center gap-2 text-xs text-neutral-400">
+          <span className="sr-only">Type</span>
+          <select
+            aria-label="Show files of type"
+            value={kindFilter}
+            onChange={(event) => setKindFilter(event.target.value as AssetKind | "all")}
+            className={`rounded-md border bg-black px-2 py-2 text-xs focus-visible:outline focus-visible:outline-white/60 ${kindFilter === "all" ? "border-white/15 text-neutral-200" : "border-violet-300/50 text-violet-100"}`}
+          >
+            <option value="all">All types</option>
+            {KIND_ORDER.map((kind) => <option key={kind} value={kind}>{ASSET_KIND_LABELS[kind]}</option>)}
+          </select>
+        </label>
+
+        <div className="flex shrink-0 items-center gap-1">
+        <IconButton
+          icon={<HiOutlineArrowPath className={loading ? "animate-spin motion-reduce:animate-none" : ""} />}
+          className={navigationButtonClass}
           onClick={() => {
             void refresh();
           }}
+          disabled={loading}
           title="Refresh"
-        >
-          <HiOutlineArrowPath className="h-4 w-4" />
-        </button>
+          aria-label="Refresh"
+        />
 
-        <button
-          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-slate-400 hover:bg-zinc-700 hover:text-slate-100"
-          onClick={nextSort}
-          title="Cycle sort"
-        >
-          <TbArrowsSort className="h-3.5 w-3.5" />
-          {SORT_LABELS[sortMode]}
-        </button>
-
-        <div className="flex overflow-hidden rounded border border-zinc-700">
-          <button
-            className={`px-2 py-1 transition-colors ${
-              viewMode === "list"
-                ? "bg-zinc-700 text-white"
-                : "text-slate-500 hover:bg-zinc-800 hover:text-slate-300"
-            }`}
-            onClick={() => setViewMode("list")}
-            title="List view"
-          >
-            <HiOutlineBars3 className="h-4 w-4" />
-          </button>
-          <button
-            className={`px-2 py-1 transition-colors ${
-              viewMode === "grid"
-                ? "bg-zinc-700 text-white"
-                : "text-slate-500 hover:bg-zinc-800 hover:text-slate-300"
-            }`}
-            onClick={() => setViewMode("grid")}
-            title="Grid view"
-          >
-            <HiOutlineSquares2X2 className="h-4 w-4" />
-          </button>
+        <ViewModeControl value={viewMode} onChange={setViewMode} />
+        <IconButton
+          icon={<HiOutlineInformationCircle />}
+          active={showDetails}
+          activeClassName="border-white/30 bg-white/10 text-white"
+          inactiveClassName="border-transparent text-neutral-400 hover:bg-white/10 hover:text-white"
+          aria-label="Details"
+          aria-expanded={showDetails}
+          aria-controls="files-details"
+          title="Toggle details"
+          onClick={() => setShowDetails((value) => !value)}
+        />
         </div>
-      </div>
+      </AppToolbar>
 
-      <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs">
-        <button
-          className="rounded bg-zinc-800 px-2.5 py-1 text-slate-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={actionBusy || selectedActionPaths.length === 0}
-          onClick={() => openModal("confirm-delete", selectedActionPaths)}
-        >
-          Delete
-        </button>
-        <button
-          className="rounded bg-zinc-800 px-2.5 py-1 text-slate-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={actionBusy || selectedActionPaths.length === 0}
-          onClick={() => handleDownload(selectedActionPaths)}
-        >
-          Download
-        </button>
-        <button
-          className="rounded bg-zinc-800 px-2.5 py-1 text-slate-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={actionBusy || selectedActionPaths.length === 0}
-          onClick={() => openModal("compress", selectedActionPaths)}
-        >
-          Compress
-        </button>
-        <button
-          className="rounded bg-zinc-800 px-2.5 py-1 text-slate-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={actionBusy || selectedActionPaths.length !== 1}
-          onClick={() => openModal("rename", selectedActionPaths)}
-        >
-          Rename
-        </button>
-        <button
-          className="rounded bg-zinc-800 px-2.5 py-1 text-slate-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={actionBusy || selectedActionPaths.length === 0}
-          onClick={() => openModal("permissions", selectedActionPaths)}
-        >
-          Permissions
-        </button>
+      <Transition
+        show={selectedCount > 0}
+        as="div"
+        className="grid shrink-0"
+        enter="transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
+        enterFrom="grid-rows-[0fr] opacity-0"
+        enterTo="grid-rows-[1fr] opacity-100"
+        leave="transition-[grid-template-rows,opacity] duration-200 ease-in motion-reduce:transition-none"
+        leaveFrom="grid-rows-[1fr] opacity-100"
+        leaveTo="grid-rows-[0fr] opacity-0"
+        inert={selectedCount === 0}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div role="region" aria-label="Selection actions" className="flex flex-wrap items-center gap-2 border-b border-white/10 px-4 py-2.5 text-xs">
+            <Button size="sm"
+              disabled={actionBusy || selectedActionPaths.length === 0}
+              onClick={() => handleDownload(selectedActionPaths)}
+              title="Download (D)"
+              aria-keyshortcuts="d"
+            >
+              <HiOutlineArrowDownTray aria-hidden="true" className="h-4 w-4" /> Download <ShortcutKey>D</ShortcutKey>
+            </Button>
+            <Button size="sm" variant="secondary"
+              disabled={actionBusy || selectedActionPaths.length === 0}
+              onClick={() => openModal("compress", selectedActionPaths)}
+              title="Compress (C)"
+              aria-keyshortcuts="c"
+            >
+              <HiOutlineArchiveBox aria-hidden="true" className="h-4 w-4" /> Compress <ShortcutKey>C</ShortcutKey>
+            </Button>
+            <Button size="sm" variant="secondary"
+              disabled={actionBusy || selectedActionPaths.length !== 1}
+              onClick={() => openModal("rename", selectedActionPaths)}
+              title="Rename (R)"
+              aria-keyshortcuts="r"
+            >
+              <HiOutlinePencilSquare aria-hidden="true" className="h-4 w-4" /> Rename <ShortcutKey>R</ShortcutKey>
+            </Button>
+            <Button size="sm" variant="secondary"
+              disabled={actionBusy || selectedActionPaths.length === 0}
+              onClick={() => openModal("permissions", selectedActionPaths)}
+              title="Permissions (P)"
+              aria-keyshortcuts="p"
+            >
+              <HiOutlineLockClosed aria-hidden="true" className="h-4 w-4" /> Permissions <ShortcutKey>P</ShortcutKey>
+            </Button>
+            <Button size="sm" variant="destructive"
+              disabled={actionBusy || selectedActionPaths.length === 0}
+              onClick={() => openModal("confirm-delete", selectedActionPaths)}
+              title="Delete (Delete)"
+              aria-keyshortcuts="Delete"
+            >
+              <HiOutlineTrash aria-hidden="true" className="h-4 w-4" /> Delete <ShortcutKey>Del</ShortcutKey>
+            </Button>
 
-        <div className="ml-auto flex items-center gap-2 text-zinc-500">
-          <span>{selectedActionPaths.length} selected</span>
-          {selectedActionPaths.length > 0 && (
-            <button className="underline hover:text-zinc-300" onClick={clearSelection}>
-              clear
-            </button>
-          )}
+            <div className="ml-auto flex items-center gap-2 text-neutral-400">
+              <span role="status">{selectedCount} selected</span>
+              <button className="underline hover:text-neutral-300" title="Clear selection (Escape)" aria-keyshortcuts="Escape" onClick={clearSelection}>
+                clear
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      </Transition>
 
-      <div className="flex flex-1 overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
+
+      <div className="relative flex min-h-0 flex-1 overflow-hidden" {...dropHandlers}>
+        {dragging && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-white/40 bg-black/70 text-sm text-white">
+          <HiOutlineArrowUpTray aria-hidden="true" className="mr-2 h-5 w-5" />Drop to upload into {shown(currentPath)}
+        </div>}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden" aria-busy={loading} onContextMenu={handleFolderContextMenu}>
           {loading ? (
-            <div className="flex flex-1 items-center justify-center text-xs text-slate-500">Loading...</div>
+            <div role="status" aria-label="Loading folder" className="flex-1 space-y-1.5 overflow-hidden p-3">
+              {Array.from({ length: 12 }, (_, index) => <Skeleton key={index} className="h-7 w-full" />)}
+            </div>
           ) : error ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-              <p className="text-sm text-red-300">Cannot load this directory.</p>
-              <p className="text-xs text-red-200/50">{error}</p>
+              <p className="text-sm text-red-300">{space ? `Cannot open ${shown(currentPath)}.` : "Files cannot be opened."}</p>
+              <p className="max-w-lg text-xs text-red-200/70">{error}</p>
               <div className="flex gap-2">
                 {canGoBack && (
                   <button
-                    className="rounded bg-zinc-800 px-3 py-1.5 text-xs hover:bg-zinc-700"
+                    className="rounded bg-white/5 px-3 py-1.5 text-xs hover:bg-white/10"
                     onClick={() => setNav((prev) => ({ ...prev, index: prev.index - 1 }))}
                   >
                     Go back
                   </button>
                 )}
-                <button className="rounded bg-zinc-800 px-3 py-1.5 text-xs hover:bg-zinc-700" onClick={() => navigate("/")}>
-                  Go to /
-                </button>
+                <Button size="sm" variant="secondary" onClick={() => void refresh()}>Try again</Button>
+                {space && currentPath !== space.path && <Button size="sm" variant="secondary" onClick={() => navigate(space.path)}>Open {space.name}</Button>}
+                {!inAssets && assetsPath && <Button size="sm" variant="secondary" onClick={() => navigate(assetsPath)}>Open Assets</Button>}
+                {!inAssets && canAddSource && <Button size="sm" variant="secondary" onClick={() => goTo("/sources")}>Sources</Button>}
               </div>
             </div>
+          ) : filter.trim() && sortedEntries.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <EmptyState
+                icon={<HiOutlineMagnifyingGlass />}
+                title="No matching items"
+                description={`No visible names match "${filter.trim()}" in this folder.`}
+                action={<Button variant="secondary" onClick={() => setFilter("")}>Clear filter</Button>}
+              />
+            </div>
           ) : sortedEntries.length === 0 && hiddenEntries.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center text-xs text-slate-600">Empty directory.</div>
+            <div className="flex flex-1 items-center justify-center p-6">
+              <EmptyState icon={<FaFolderOpen />} title="This folder is empty" description="Files and folders will appear here." />
+            </div>
           ) : (
             <div className="flex flex-1 flex-col overflow-hidden">
               {sortedEntries.length === 0 && hiddenEntries.length > 0 ? (
-                <div className="flex flex-1 items-center justify-center text-xs text-slate-600">
+                <div className="flex flex-1 items-center justify-center text-xs text-neutral-400">
                   No visible files.
                   <button
-                    className="ml-1 text-zinc-400 underline-offset-2 hover:text-slate-200 hover:underline"
+                    className="ml-1 text-neutral-400 underline-offset-2 hover:text-neutral-200 hover:underline"
                     onClick={toggleShowHidden}
                   >
                     Show {hiddenEntries.length} hidden
                   </button>
                 </div>
               ) : viewMode === "list" ? (
-                <div className="flex-1 overflow-auto">
-                  <table className="w-full text-xs">
-                    <thead className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-900 text-left text-slate-500">
+                // The bottom padding keeps an empty area to right-click, even in a long folder.
+                <ScrollArea label="Files" inertia={false} className="min-h-0 flex-1" contentClassName="pb-12">
+                  <table aria-label="Files and folders" className="w-full text-xs">
+                    <thead className="sticky top-0 z-10 border-b border-white/10 bg-black text-left text-neutral-400">
                       <tr>
                         <th className="w-10 px-2 py-2 font-medium">
                           <input
                             type="checkbox"
-                            checked={sortedEntries.length > 0 && selectedPaths.length === sortedEntries.length}
+                            aria-label="Select all visible items"
+                            className="h-4 w-4 cursor-pointer accent-white focus-visible:outline focus-visible:outline-white"
+                            ref={(input) => { if (input) input.indeterminate = selectedCount > 0 && !allSelected; }}
+                            checked={allSelected}
                             onChange={(e) => {
                               if (e.target.checked) {
                                 setSelectedPaths(sortedEntries.map((entry) => entry.path));
@@ -1120,15 +1414,15 @@ export default function FilesPage() {
                     </thead>
                     <tbody>
                       {hiddenEntries.length > 0 && (
-                        <tr className="border-b border-zinc-800/40 bg-zinc-900/30">
+                        <tr className="border-b border-white/5 bg-black">
                           <td colSpan={6} className="px-4 py-1.5">
-                            <span className="text-zinc-600 italic">
+                            <span className="text-neutral-400">
                               {showHidden
                                 ? `${hiddenEntries.length} hidden file${hiddenEntries.length !== 1 ? "s" : ""} visible -`
                                 : `${hiddenEntries.length} hidden file${hiddenEntries.length !== 1 ? "s" : ""} -`}
                             </span>{" "}
                             <button
-                              className="text-zinc-500 underline-offset-2 hover:text-slate-300 hover:underline"
+                              className="text-neutral-400 underline-offset-2 hover:text-neutral-300 hover:underline"
                               onClick={toggleShowHidden}
                             >
                               {showHidden ? "hide" : "show"}
@@ -1140,10 +1434,11 @@ export default function FilesPage() {
                       {sortedEntries.map((entry) => (
                         <tr
                           key={entry.path}
-                          className={`cursor-pointer border-b border-zinc-800/40 transition-colors ${
+                          tabIndex={-1}
+                          className={`cursor-pointer border-b border-white/5 transition-colors ${
                             selectedPaths.includes(entry.path)
-                              ? "bg-blue-500/10 text-slate-100"
-                              : "text-slate-300 hover:bg-zinc-800/50"
+                              ? "bg-white/10 text-white"
+                              : "text-neutral-200 hover:bg-white/5"
                           }`}
                           onContextMenu={(e) => handleContextMenu(e, entry.path)}
                           onMouseDown={(e) => startDragSelect(entry.path, e)}
@@ -1151,14 +1446,16 @@ export default function FilesPage() {
                           onClick={(e) => handleEntryClick(e, entry.path)}
                           onDoubleClick={() => handleOpen(entry)}
                         >
-                          <td className="px-2 py-1.5" onClick={(e) => e.stopPropagation()}>
+                          <td className={`px-2 py-3 ${selectedPaths.includes(entry.path) ? "shadow-[inset_2px_0_0_white]" : ""}`} onClick={(e) => e.stopPropagation()}>
                             <input
                               type="checkbox"
+                              aria-label={`Select ${entry.name}`}
+                              className="h-4 w-4 cursor-pointer accent-white focus-visible:outline focus-visible:outline-white"
                               checked={selectedPaths.includes(entry.path)}
                               onChange={(e) => toggleEntrySelection(entry.path, e.target.checked)}
                             />
                           </td>
-                          <td className="px-4 py-1.5">
+                          <td className="px-4 py-3">
                             <div className="flex min-w-0 items-center gap-2">
                               {entry.isDirectory ? (
                                 <FaFolder className="shrink-0 text-white/70" />
@@ -1174,27 +1471,30 @@ export default function FilesPage() {
                               >
                                 {entry.name}
                               </button>
+                              {entry.linkTarget && (
+                                <HiOutlineLink className="shrink-0 text-white/40" title={`Link to ${entry.linkTarget}`} aria-label={`Link to ${entry.linkTarget}`} />
+                              )}
                             </div>
                           </td>
-                          <td className="px-4 py-1.5 text-slate-500">{entry.isDirectory ? "Folder" : "File"}</td>
-                          <td className="px-4 py-1.5 text-slate-500">{formatSize(entry.size, entry.isDirectory)}</td>
-                          <td className="px-4 py-1.5 text-slate-500">{formatDate(entry.modified)}</td>
-                          <td className="px-4 py-1.5 font-mono text-slate-600">{entry.permissions}</td>
+                          <td className="px-4 py-1.5 text-neutral-400">{entry.isDirectory ? "Folder" : "File"}</td>
+                          <td className="px-4 py-1.5 text-neutral-400">{formatSize(entry.size, entry.isDirectory)}</td>
+                          <td className="px-4 py-1.5 text-neutral-400">{formatDate(entry.modified)}</td>
+                          <td className="px-4 py-1.5 font-mono text-neutral-400">{entry.permissions}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </ScrollArea>
               ) : (
                 <div className="flex flex-1 flex-col overflow-hidden">
                   {hiddenEntries.length > 0 && (
-                    <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/60 px-4 py-1.5 text-xs">
-                      <span className="italic text-zinc-600">
+                    <div className="flex shrink-0 items-center gap-2 border-b border-white/10 px-4 py-1.5 text-xs">
+                      <span className="italic text-neutral-400">
                         {hiddenEntries.length} hidden file{hiddenEntries.length !== 1 ? "s" : ""}
                         {showHidden ? " visible" : ""} -
                       </span>
                       <button
-                        className="text-zinc-500 underline-offset-2 hover:text-slate-300 hover:underline"
+                        className="text-neutral-400 underline-offset-2 hover:text-neutral-300 hover:underline"
                         onClick={toggleShowHidden}
                       >
                         {showHidden ? "hide" : "show"}
@@ -1202,25 +1502,21 @@ export default function FilesPage() {
                     </div>
                   )}
 
-                  <div className="flex-1 overflow-auto p-4">
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-2">
+                  <ScrollArea label="Files" inertia={false} className="min-h-0 flex-1" contentClassName="p-4">
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] items-start gap-x-4 gap-y-2">
                       {sortedEntries.map((entry) => (
-                        <button
+                        <div
                           key={entry.path}
-                          className={`relative flex flex-col items-center gap-2 rounded p-2.5 text-center transition-colors ${
-                            selectedPaths.includes(entry.path)
-                              ? "bg-blue-500/15 ring-1 ring-blue-400/30"
-                              : "hover:bg-zinc-800"
-                          }`}
+                          className="group relative text-center"
                           onContextMenu={(e) => handleContextMenu(e, entry.path)}
                           onMouseDown={(e) => startDragSelect(entry.path, e)}
                           onMouseEnter={() => continueDragSelect(entry.path)}
-                          onClick={(e) => handleEntryClick(e, entry.path)}
                           onDoubleClick={() => handleOpen(entry)}
                         >
                           <input
-                            className="absolute left-2 top-2"
+                            className="absolute left-2 top-2 z-10 h-4 w-4 cursor-pointer accent-white opacity-0 transition-opacity checked:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:outline focus-visible:outline-white motion-reduce:transition-none [@media(hover:none)]:opacity-100"
                             type="checkbox"
+                            aria-label={`Select ${entry.name}`}
                             checked={selectedPaths.includes(entry.path)}
                             onChange={(e) => {
                               e.stopPropagation();
@@ -1229,40 +1525,58 @@ export default function FilesPage() {
                             onClick={(e) => e.stopPropagation()}
                           />
 
-                          {entry.isDirectory ? (
-                            <FaFolder className="h-10 w-10 text-white/70" />
-                          ) : (
-                            <FaFile className="h-10 w-10 text-white/50" />
-                          )}
-
-                          <span
-                            className="min-h-[2.2rem] w-full text-[11px] leading-tight text-slate-300"
-                            style={{
-                              display: "-webkit-box",
-                              WebkitLineClamp: 2,
-                              WebkitBoxOrient: "vertical",
-                              overflow: "hidden",
-                              wordBreak: "break-word",
+                          <button
+                            className="flex w-full flex-col items-center gap-1.5 rounded-lg px-2 py-2"
+                            onClick={(event) => handleEntryClick(event, entry.path)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                handleOpen(entry);
+                              }
                             }}
+                            title={entry.name}
                           >
-                            {entry.name}
-                          </span>
-                        </button>
+                            <span className={`flex h-16 w-16 items-center justify-center rounded-xl transition-colors ${
+                              selectedPaths.includes(entry.path) ? "bg-white/10" : "group-hover:bg-white/5"
+                            }`}>
+                              {entry.isDirectory ? (
+                                <FaFolder className="h-10 w-10 text-white/80" />
+                              ) : (
+                                <FaFile className="h-10 w-10 text-white/50" />
+                              )}
+                            </span>
+                            <span className={`line-clamp-2 max-w-full break-all rounded px-1 text-xs leading-4 ${
+                              selectedPaths.includes(entry.path) ? "bg-white text-black" : "text-neutral-200"
+                            }`}>{entry.linkTarget && <HiOutlineLink className="mr-0.5 inline h-3 w-3 align-[-1px] opacity-60" title={`Link to ${entry.linkTarget}`} />}{entry.name}</span>
+                            {!entry.isDirectory && <span className="text-[11px] text-neutral-400">{formatSize(entry.size, false)}</span>}
+                          </button>
+                        </div>
                       ))}
                     </div>
-                  </div>
+                  </ScrollArea>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        <aside className="w-72 shrink-0 overflow-auto border-l border-zinc-800 bg-zinc-900">
-          <div className="border-b border-zinc-800 px-4 py-2">
-            <p className="text-[10px] font-medium uppercase tracking-widest text-zinc-500">Details</p>
+        {showDetails && <aside id="files-details" aria-label="Selection details" className="flex w-72 max-w-[50%] shrink-0 flex-col border-l border-white/10 bg-black">
+          <ScrollArea label="Selection details" inertia={false} className="min-h-0 flex-1">
+          <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
+            <h2 className="text-xs font-semibold text-white">Details</h2>
+            <IconButton icon={<HiOutlineXMark />} className={navigationButtonClass} aria-label="Close details" onClick={() => setShowDetails(false)} />
           </div>
 
-          {selectedEntry ? (
+          {selectedCount > 1 ? (
+            <div className="space-y-4 p-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/15 bg-white/5">
+                <HiOutlineSquares2X2 className="h-6 w-6 text-white/70" />
+              </div>
+              <p className="text-sm font-semibold text-white">{selectedCount} items selected</p>
+              <p className="text-xs text-neutral-400">{selectedEntries.filter((entry) => entry.isDirectory).length} folders / {selectedEntries.filter((entry) => !entry.isDirectory).length} files</p>
+              <p className="text-xs text-neutral-400">Combined file size: <span className="text-white">{formatSize(selectedSize, false)}</span></p>
+            </div>
+          ) : selectedCount === 1 && selectedEntry ? (
             <div className="p-4">
               <div className="mb-4 flex flex-col items-center gap-2 pt-2">
                 {selectedEntry.isDirectory ? (
@@ -1270,77 +1584,102 @@ export default function FilesPage() {
                 ) : (
                   <FaFile className="h-12 w-12 text-white/50" />
                 )}
-                <p className="max-w-full break-all text-center text-xs font-semibold text-slate-100">{selectedEntry.name}</p>
+                <p className="max-w-full break-all text-center text-xs font-semibold text-neutral-100">{selectedEntry.name}</p>
               </div>
 
               <div className="space-y-3">
                 {(
                   [
                     ["Type", selectedEntry.isDirectory ? "Folder" : "File"],
-                    ["Path", selectedEntry.path],
+                    ["Path", shown(selectedEntry.path)],
                     ["Size", formatSize(selectedEntry.size, selectedEntry.isDirectory)],
                     ["Modified", formatDate(selectedEntry.modified)],
                     ["Permissions", selectedEntry.permissions],
                   ] as [string, string][]
                 ).map(([label, value]) => (
                   <div key={label}>
-                    <p className="text-[10px] uppercase tracking-wider text-zinc-500">{label}</p>
-                    <p className="mt-0.5 break-all font-mono text-xs text-slate-300">{value}</p>
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-400">{label}</p>
+                    <p className="mt-0.5 break-all font-mono text-xs text-neutral-300">{value}</p>
                   </div>
                 ))}
               </div>
 
+              {selectedEntry.remote && <div className="mt-4 space-y-2 border-t border-white/10 pt-3 text-xs">
+                <p className="font-semibold text-white">Remote file</p>
+                <p className="break-all text-neutral-400">{selectedEntry.remote.url}</p>
+                <p className="text-neutral-400">{selectedEntry.remote.refreshSeconds === null ? 'Download once'
+                  : `Replaced every ${selectedEntry.remote.refreshSeconds / 60} minute(s)`}</p>
+                <p className="text-neutral-400">Last download: {formatDate(selectedEntry.remote.lastDownloadedAt)}</p>
+                {selectedEntry.remote.lastError && <p role="alert" className="text-red-300">{selectedEntry.remote.lastError}</p>}
+                <Button size="sm" variant="secondary" disabled={actionBusy}
+                  onClick={() => setRemoteDialog({ entry: selectedEntry })}>Remote settings</Button>
+              </div>}
+
               {!selectedEntry.isDirectory && selectedCount === 1 && (
                 <div className="mt-4">
-                  <p className="mb-1.5 text-[10px] uppercase tracking-wider text-zinc-500">
-                    Preview (max {previewMaxMb} MB)
-                  </p>
-                  <div className="max-h-[22rem] overflow-auto rounded border border-zinc-700 bg-zinc-950 p-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-400">Preview (max {previewLimitMb} MB)</p>
+                    {canPreview(selectedEntry.name, "files") && (
+                      <Button size="sm" variant="secondary" onClick={() => openInViewer(selectedEntry)}>Open</Button>
+                    )}
+                  </div>
+                  <ScrollArea label="File preview" inertia={false} className="max-h-[22rem] rounded border border-white/15 bg-black" contentClassName="p-2">
                     {previewLoading ? (
-                      <p className="text-xs text-zinc-500">Loading...</p>
+                      <p className="text-xs text-neutral-400">Loading...</p>
                     ) : previewError ? (
                       <p className="text-xs text-red-300">{previewError}</p>
                     ) : previewKind === "text" ? (
-                      <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-400">{previewText}</pre>
+                      <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-neutral-400">{previewText}</pre>
                     ) : previewKind === "image" && previewUrl ? (
                       <img src={previewUrl} alt={selectedEntry.name} className="h-auto max-w-full rounded" />
                     ) : previewKind === "pdf" && previewUrl ? (
-                      <iframe title="PDF preview" src={previewUrl} className="h-80 w-full rounded border border-zinc-800" />
+                      <iframe title="PDF preview" src={previewUrl} className="h-80 w-full rounded border border-white/10" />
                     ) : previewKind === "too-large" ? (
-                      <p className="text-xs text-zinc-500">File exceeds preview limit.</p>
+                      <p className="text-xs text-neutral-400">File exceeds preview limit.</p>
                     ) : previewKind === "unsupported" ? (
-                      <p className="text-xs text-zinc-500">Preview not supported for this file type.</p>
+                      <p className="text-xs text-neutral-400">Preview not supported for this file type.</p>
                     ) : (
-                      <p className="text-xs text-zinc-600">Select a file to preview.</p>
+                      <p className="text-xs text-neutral-400">Loading...</p>
                     )}
-                  </div>
+                  </ScrollArea>
                 </div>
               )}
             </div>
           ) : (
-            <p className="p-4 text-xs text-zinc-600">Select a file or folder.</p>
+            <div className="p-4">
+              <EmptyState icon={<HiOutlineInformationCircle />} title="Nothing selected" description="Select a file or folder to see its details and preview." />
+            </div>
           )}
-        </aside>
+          </ScrollArea>
+        </aside>}
       </div>
 
-      <div className="flex shrink-0 items-center justify-between border-t border-zinc-800 bg-zinc-900 px-4 py-0.5 text-[10px] text-zinc-500">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black px-4 py-2 text-[11px] text-neutral-400">
         <span>
           {sortedEntries.length} item{sortedEntries.length !== 1 ? "s" : ""}
+          {filter.trim() ? " matching" : ""}
         </span>
-        <span>{selectedCount} selected</span>
+        <span className="hidden sm:inline">Double-click to open / Ctrl or Cmd to select multiple / Shift for a range</span>
       </div>
 
+      {remoteDialog && <RemoteFileModal directory={currentPath} entry={remoteDialog.entry} shownPath={shown(remoteDialog.entry?.path ?? currentPath)} canRefresh={inAssets}
+        onClose={() => setRemoteDialog(null)} onSaved={async () => {
+          await refresh();
+          showToast({ type: 'success', title: 'Remote file downloaded' });
+        }} />}
+
+      {folderMenu}
       {contextMenu && (
         <div
-          className="fixed z-[110] min-w-44 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 shadow-xl"
+          className="fixed z-[110] min-w-44 overflow-hidden rounded-lg border border-white/15 bg-black shadow-xl"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="border-b border-zinc-800 px-3 py-2 text-[10px] uppercase tracking-wider text-zinc-500">
+          <div className="border-b border-white/10 px-3 py-2 text-[10px] uppercase tracking-wider text-neutral-400">
             Quick actions ({selectedActionPaths.length})
           </div>
           <button
-            className="block w-full px-3 py-2 text-left text-xs text-slate-200 transition hover:bg-zinc-800"
+            className="block w-full px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-white/5"
             onClick={() => {
               setContextMenu(null);
               handleDownload(selectedActionPaths);
@@ -1349,20 +1688,42 @@ export default function FilesPage() {
             Download
           </button>
           <button
-            className="block w-full px-3 py-2 text-left text-xs text-slate-200 transition hover:bg-zinc-800"
+            className="block w-full px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-white/5"
             onClick={() => openModal("compress", selectedActionPaths)}
           >
             Compress
           </button>
           <button
-            className="block w-full px-3 py-2 text-left text-xs text-slate-200 transition hover:bg-zinc-800 disabled:opacity-50"
+            className="block w-full px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-white/5 disabled:opacity-50"
             disabled={selectedActionPaths.length !== 1}
             onClick={() => openModal("rename", selectedActionPaths)}
           >
             Rename
           </button>
+          {inAssets && <button
+            className="block w-full px-3 py-2 text-left text-xs text-violet-200 transition hover:bg-white/5 disabled:opacity-50"
+            disabled={selectedActionPaths.length !== 1 || entriesByPath.get(selectedActionPaths[0])?.isDirectory !== false}
+            onClick={() => { setContextMenu(null); void copyAssetLink(selectedActionPaths[0]); }}
+          >
+            Copy asset link
+          </button>}
+          {inAssets && active?.serverAccess && (() => {
+            const entry = selectedActionPaths.length === 1 ? entriesByPath.get(selectedActionPaths[0]) : undefined;
+            const kind = entry && !entry.isDirectory ? assetKindOf(entry.name) : null;
+            if (kind !== "model" && kind !== "image") return null;
+            return <button
+              className="block w-full px-3 py-2 text-left text-xs text-violet-200 transition hover:bg-white/5"
+              onClick={() => {
+                setContextMenu(null);
+                const relative = entry!.path.slice((assetsPath ?? "").length + 1);
+                setBindingAsset({ path: relative, kind });
+              }}
+            >
+              Join to data…
+            </button>;
+          })()}
           <button
-            className="block w-full px-3 py-2 text-left text-xs text-slate-200 transition hover:bg-zinc-800"
+            className="block w-full px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-white/5"
             onClick={() => openModal("permissions", selectedActionPaths)}
           >
             Permissions
@@ -1382,12 +1743,46 @@ export default function FilesPage() {
           subtitle={`You are about to delete ${modalPaths.length} item(s). This cannot be undone.`}
           onClose={() => setModalState("none")}
           onSubmit={submitDelete}
-          submitLabel="Delete"
+          submitLabel={deleteOriginals && modalLinks.length ? "Delete with originals" : "Delete"}
           submitDisabled={modalPaths.length === 0}
           busy={actionBusy}
           danger
-        />
+        >
+          {modalLinks.length > 0 && (
+            <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-white/10 bg-white/[0.03] p-3 text-xs text-neutral-300">
+              <input type="checkbox" className="mt-0.5 h-4 w-4 accent-red-500" checked={deleteOriginals}
+                onChange={(event) => setDeleteOriginals(event.target.checked)} />
+              <span>
+                Also delete the original files
+                <span className="mt-0.5 block text-neutral-500">
+                  {modalLinks.length} of these {modalLinks.length === 1 ? "is a link" : "are links"} (e.g. collected by a graph).
+                  Without this, only the {modalLinks.length === 1 ? "link is" : "links are"} removed and the originals stay in place.
+                </span>
+              </span>
+            </label>
+          )}
+        </ActionModal>
       )}
+
+      {modalState === "mkdir" && (
+        <ActionModal
+          title="New folder"
+          subtitle={`Created in ${shown(currentPath)}.`}
+          onClose={() => setModalState("none")}
+          onSubmit={submitNewFolder}
+          submitLabel="Create"
+          submitDisabled={!newFolderName.trim() || newFolderName.includes("/") || newFolderName.trim() === "." || newFolderName.trim() === ".."}
+          busy={actionBusy}
+        >
+          <div>
+            <label htmlFor="files-new-folder" className="mb-1 block text-xs text-neutral-400">Name</label>
+            <Input id="files-new-folder" value={newFolderName} onChange={(e) => setNewFolderName(e.target.value)} autoFocus />
+          </div>
+        </ActionModal>
+      )}
+
+      {bindingAsset && <AssetBindingsDialog asset={bindingAsset.path} kind={bindingAsset.kind} onClose={() => setBindingAsset(null)}
+        onChanged={(message) => showToast({ type: "success", title: message, duration: 2500 })} />}
 
       {modalState === "rename" && (
         <ActionModal
@@ -1400,9 +1795,9 @@ export default function FilesPage() {
           busy={actionBusy}
         >
           <div>
-            <label className="mb-1 block text-xs text-slate-400">New name</label>
-            <input
-              className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
+            <label htmlFor="files-rename" className="mb-1 block text-xs text-neutral-400">New name</label>
+            <Input
+              id="files-rename"
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value)}
               autoFocus
@@ -1422,15 +1817,15 @@ export default function FilesPage() {
           busy={actionBusy}
         >
           <div>
-            <label className="mb-1 block text-xs text-slate-400">Permissions (octal)</label>
-            <input
-              className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm font-mono text-slate-100 outline-none"
+            <label htmlFor="files-permissions" className="mb-1 block text-xs text-neutral-400">Permissions (octal)</label>
+            <Input
+              id="files-permissions"
               value={permissionsValue}
               onChange={(e) => setPermissionsValue(e.target.value)}
               placeholder="755"
               autoFocus
             />
-            <p className="mt-1 text-[11px] text-zinc-500">Examples: 644, 755, 775</p>
+            <p className="mt-1 text-[11px] text-neutral-400">Examples: 644, 755, 775</p>
           </div>
         </ActionModal>
       )}
@@ -1446,9 +1841,9 @@ export default function FilesPage() {
           busy={actionBusy}
         >
           <div>
-            <label className="mb-1 block text-xs text-slate-400">Archive name</label>
-            <input
-              className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
+            <label htmlFor="files-archive" className="mb-1 block text-xs text-neutral-400">Archive name</label>
+            <Input
+              id="files-archive"
               value={compressName}
               onChange={(e) => setCompressName(e.target.value)}
               placeholder="archive-name"

@@ -1,17 +1,9 @@
+import { ENVIRONMENT_HEADER } from "../core/environments/active";
 import { apiRequest } from "./http";
+import { updateSavedDbConnection, type DatabaseConnection, type DatabaseConnectionInput } from "./connections";
 
 export type PreferencesResponse = {
-  filesRoot?: string;
   [key: string]: unknown;
-};
-
-export type SettingsUser = {
-  user_id: string;
-  username: string;
-  is_active: boolean;
-  is_admin: boolean;
-  created_at: string;
-  updated_at: string;
 };
 
 export type MeResponse = {
@@ -19,17 +11,7 @@ export type MeResponse = {
   is_admin: boolean;
 };
 
-export type SettingsDbConnection = {
-  db_id: string | null;
-  name: string;
-  engine: "mysql" | "postgresql";
-  host: string;
-  port: number;
-  username: string;
-  default_database: string;
-  created_at?: string;
-  updated_at?: string;
-};
+export type SettingsDbConnection = DatabaseConnection;
 
 export type UpdateCheckResponse = {
   currentVersion: string;
@@ -54,97 +36,16 @@ export type UpdateInstallResponse = {
   repositoryRoot: string;
 };
 
-export type SystemScriptResult = {
-  command: string;
-  cwd: string;
-  stdout: string;
-  stderr: string;
-  durationMs: number;
-};
-
-export type SystemBuildStartResponse = {
-  command: string;
-  cwd: string;
-  pid: number;
-  started: true;
-};
-
-export type SystemSettingsResponse = {
-  workspaceRoot: string;
-  scripts: {
-    build: string;
-    install: string;
-  };
-  domains: {
-    configured: string[];
-    preferred: string[];
-    email: string;
-    appPort: number;
-  };
-};
-
-export type SystemApplyDomainsResponse = {
-  domains: string[];
-  siteFile: string;
-  certificate: {
-    attempted: boolean;
-    success: boolean;
-  };
-};
-
 export async function getPreferences(): Promise<PreferencesResponse> {
   return apiRequest<PreferencesResponse>("/preferences");
 }
 
-export async function patchPreferences(payload: Record<string, unknown>): Promise<PreferencesResponse> {
+/** App and dock preferences belong to an environment: `environmentId`, or the active one. */
+export async function patchPreferences(payload: Record<string, unknown>, environmentId?: string): Promise<PreferencesResponse> {
   return apiRequest<PreferencesResponse>("/preferences", {
     method: "PATCH",
     body: payload,
-  });
-}
-
-export async function getUsers(): Promise<SettingsUser[]> {
-  return apiRequest<SettingsUser[]>("/users");
-}
-
-export async function createUser(username: string, password: string): Promise<SettingsUser> {
-  return apiRequest<SettingsUser>("/users", {
-    method: "POST",
-    body: { username, password },
-  });
-}
-
-export async function updateUserPassword(username: string, password: string): Promise<SettingsUser> {
-  return apiRequest<SettingsUser>(`/users/${encodeURIComponent(username)}/password`, {
-    method: "PATCH",
-    body: { password },
-  });
-}
-
-export async function updateUserStatus(username: string, is_active: boolean): Promise<SettingsUser> {
-  return apiRequest<SettingsUser>(`/users/${encodeURIComponent(username)}`, {
-    method: "PATCH",
-    body: { is_active },
-  });
-}
-
-export async function updateUserRole(username: string, is_admin: boolean): Promise<SettingsUser> {
-  return apiRequest<SettingsUser>(`/users/${encodeURIComponent(username)}/role`, {
-    method: "PATCH",
-    body: { is_admin },
-  });
-}
-
-export async function updateUsername(username: string, nextUsername: string): Promise<SettingsUser> {
-  return apiRequest<SettingsUser>(`/users/${encodeURIComponent(username)}/username`, {
-    method: "PATCH",
-    body: { username: nextUsername },
-  });
-}
-
-export async function deleteUser(username: string): Promise<void> {
-  await apiRequest(`/users/${encodeURIComponent(username)}`, {
-    method: "DELETE",
+    headers: environmentId ? { [ENVIRONMENT_HEADER]: environmentId } : undefined,
   });
 }
 
@@ -159,12 +60,9 @@ export async function getDbConnections(): Promise<SettingsDbConnection[]> {
 
 export async function updateDbConnection(
   dbId: string,
-  payload: Partial<SettingsDbConnection> & { password?: string },
+  payload: Partial<DatabaseConnectionInput>,
 ): Promise<SettingsDbConnection> {
-  return apiRequest<SettingsDbConnection>(`/connections/db/${encodeURIComponent(dbId)}`, {
-    method: "PATCH",
-    body: payload,
-  });
+  return updateSavedDbConnection(dbId, payload);
 }
 
 export async function checkPlatformUpdates(): Promise<UpdateCheckResponse> {
@@ -174,50 +72,5 @@ export async function checkPlatformUpdates(): Promise<UpdateCheckResponse> {
 export async function installPlatformUpdate(): Promise<UpdateInstallResponse> {
   return apiRequest<UpdateInstallResponse>("/updates/install", {
     method: "POST",
-  });
-}
-
-export async function getSystemSettings(): Promise<SystemSettingsResponse> {
-  return apiRequest<SystemSettingsResponse>("/system/settings");
-}
-
-export async function patchSystemSettings(payload: {
-  domains?: string[];
-  email?: string;
-  appPort?: number;
-}): Promise<SystemSettingsResponse> {
-  return apiRequest<SystemSettingsResponse>("/system/settings", {
-    method: "PATCH",
-    body: payload,
-  });
-}
-
-export async function runSystemBuild(): Promise<SystemBuildStartResponse> {
-  return apiRequest<SystemBuildStartResponse>("/system/build", {
-    method: "POST",
-  });
-}
-
-export async function runSystemInstall(payload: {
-  domains?: string[];
-  email?: string;
-  appPort?: number;
-}): Promise<SystemBuildStartResponse> {
-  return apiRequest<SystemBuildStartResponse>("/system/install", {
-    method: "POST",
-    body: payload,
-  });
-}
-
-export async function applySystemDomains(payload: {
-  domains: string[];
-  email?: string;
-  appPort?: number;
-  requestCertificate?: boolean;
-  autoInstallPackages?: boolean;
-}): Promise<SystemApplyDomainsResponse> {
-  return apiRequest<SystemApplyDomainsResponse>("/system/domains/apply", {
-    method: "POST",
-    body: payload,
   });
 }

@@ -42,6 +42,7 @@ ensure_dependencies() {
   if [[ ! -x "${package_dir}/node_modules/.bin/${required_binary}" || "$current_fingerprint" != "$stored_fingerprint" ]]; then
     echo "→ Installing ${package_name} dependencies..."
     cd "$package_dir"
+    rm -f "$state_file"
     npm ci
     printf '%s\n' "$current_fingerprint" > "$state_file"
   else
@@ -104,6 +105,20 @@ sync_sources() {
           cp "$f" "$dst"
         fi
       done
+
+  # Code trees are mirrored: a source file deleted here must not linger in the
+  # target, where it would still be compiled. Data files never live in these.
+  local code_dir
+  for code_dir in frontend/src backend/src; do
+    [[ -d "$target_dir/$code_dir" ]] || continue
+    (cd "$target_dir/$code_dir" && find . -type f) | while IFS= read -r f; do
+      if [[ ! -e "$source_dir/$code_dir/$f" ]]; then
+        echo "  - removing stale $code_dir/${f#./}"
+        rm -f "$target_dir/$code_dir/$f"
+      fi
+    done
+    find "$target_dir/$code_dir" -mindepth 1 -type d -empty -delete
+  done
 }
 
 sync_sources "$SCRIPT_DIR" "$APP_DIR"
@@ -131,7 +146,8 @@ fi
 
 # ── Install dependencies when manifests change ───────────────────────────────
 ensure_dependencies "backend" "$APP_DIR/backend" "tsc"
-ensure_dependencies "frontend" "$APP_DIR/frontend" "vite"
+ONNXRUNTIME_NODE_INSTALL_CUDA="${ONNXRUNTIME_NODE_INSTALL_CUDA:-skip}" \
+  ensure_dependencies "frontend" "$APP_DIR/frontend" "vite"
 
 # ── Build ─────────────────────────────────────────────────────────────────────
 echo "→ Building frontend..."

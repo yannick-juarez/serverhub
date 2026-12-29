@@ -1,4 +1,11 @@
-import { apiRequest } from "./http";
+import { apiRequest, apiRequestBlob } from "./http";
+
+export type MessageAttachment = {
+  attachment_id: string;
+  name: string;
+  content_type: string;
+  size: number;
+};
 
 export type WorkspaceApiUser = {
   user_id: string;
@@ -14,6 +21,10 @@ export type WorkspaceApiChannel = {
   workspace_id: string;
   name: string;
   description: string;
+  color: string | null;
+  visibility: "public" | "private";
+  member_user_ids: string[];
+  member_usernames: string[];
   unread: number;
   created_at: string;
   updated_at: string;
@@ -36,6 +47,7 @@ export type WorkspaceApiGroupConversation = {
   workspace_id: string;
   name: string;
   description: string;
+  color: string | null;
   member_user_ids: string[];
   member_usernames: string[];
   unread: number;
@@ -51,6 +63,7 @@ export type WorkspaceApiMessage = {
   author_user_id: string;
   author_username: string;
   content: string;
+  attachments: MessageAttachment[];
   created_at: string;
   updated_at: string;
 };
@@ -70,7 +83,7 @@ export async function fetchWorkspaceMessagingState(workspaceId: string): Promise
 
 export async function createWorkspaceChannel(
   workspaceId: string,
-  payload: { name: string; description: string },
+  payload: { name: string; description: string; visibility?: "public" | "private"; color?: string | null; member_user_ids?: string[] },
 ): Promise<WorkspaceApiChannel> {
   return apiRequest<WorkspaceApiChannel>(`/messages/workspaces/${encodeURIComponent(workspaceId)}/channels`, {
     method: "POST",
@@ -81,7 +94,7 @@ export async function createWorkspaceChannel(
 export async function updateWorkspaceChannel(
   workspaceId: string,
   channelId: string,
-  payload: { name: string; description: string },
+  payload: { name: string; description: string; color?: string | null; member_user_ids?: string[] },
 ): Promise<WorkspaceApiChannel> {
   return apiRequest<WorkspaceApiChannel>(
     `/messages/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}`,
@@ -112,6 +125,10 @@ export async function createWorkspaceMessage(
   );
 }
 
+export async function fetchMessageAttachment(workspaceId: string, attachmentId: string): Promise<Blob> {
+  return apiRequestBlob(`/messages/workspaces/${encodeURIComponent(workspaceId)}/attachments/${encodeURIComponent(attachmentId)}`);
+}
+
 export async function createWorkspaceDirectConversation(
   workspaceId: string,
   payload: { participant_user_id: string },
@@ -136,7 +153,7 @@ export async function deleteWorkspaceDirectConversation(workspaceId: string, dir
 
 export async function createWorkspaceGroupConversation(
   workspaceId: string,
-  payload: { name: string; description: string; member_user_ids: string[] },
+  payload: { name: string; description: string; member_user_ids: string[]; color?: string | null },
 ): Promise<WorkspaceApiGroupConversation> {
   return apiRequest<WorkspaceApiGroupConversation>(`/messages/workspaces/${encodeURIComponent(workspaceId)}/groups`, {
     method: "POST",
@@ -147,7 +164,7 @@ export async function createWorkspaceGroupConversation(
 export async function updateWorkspaceGroupConversation(
   workspaceId: string,
   groupId: string,
-  payload: { name: string; description: string },
+  payload: { name: string; description: string; color?: string | null; member_user_ids?: string[] },
 ): Promise<WorkspaceApiGroupConversation> {
   return apiRequest<WorkspaceApiGroupConversation>(
     `/messages/workspaces/${encodeURIComponent(workspaceId)}/groups/${encodeURIComponent(groupId)}`,
@@ -168,7 +185,7 @@ export async function createWorkspaceConversationMessage(
   workspaceId: string,
   conversationType: "channel" | "direct" | "group",
   conversationId: string,
-  payload: { content: string },
+  payload: { content: string; attachments?: { name: string; content_type: string; data: string }[] },
 ): Promise<WorkspaceApiMessage> {
   return apiRequest<WorkspaceApiMessage>(
     `/messages/workspaces/${encodeURIComponent(workspaceId)}/conversations/${encodeURIComponent(conversationType)}/${encodeURIComponent(conversationId)}/messages`,

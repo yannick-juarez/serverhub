@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { newId } from '../storage/ids';
 import {
   createUser,
   listUsers,
@@ -14,14 +14,31 @@ import {
   type StoredWorkspaceChannel,
   type StoredWorkspaceMessage,
 } from '../storage/storage.service';
+import { ensureMembership, getMemberUserIds } from '../environments/environments.service';
+import { getDb } from '../storage/db';
 
 export type ConversationType = 'channel' | 'direct' | 'group';
+
+export type MessageAttachment = {
+  attachment_id: string;
+  name: string;
+  content_type: string;
+  size: number;
+};
+
+export type AttachmentInput = { name: string; content_type: string; data: string };
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_ATTACHMENTS = 5;
 
 export type WorkspaceChannel = {
   channel_id: string;
   workspace_id: string;
   name: string;
   description: string;
+  color: string | null;
+  visibility: 'public' | 'private';
+  member_user_ids: string[];
+  member_usernames: string[];
   unread: number;
   created_at: string;
   updated_at: string;
@@ -44,6 +61,7 @@ export type WorkspaceGroupConversation = {
   workspace_id: string;
   name: string;
   description: string;
+  color: string | null;
   member_user_ids: string[];
   member_usernames: string[];
   unread: number;
@@ -59,6 +77,7 @@ export type WorkspaceMessage = {
   author_user_id: string;
   author_username: string;
   content: string;
+  attachments: MessageAttachment[];
   created_at: string;
   updated_at: string;
 };
@@ -73,7 +92,7 @@ export type WorkspaceMessagingState = {
 };
 
 function normalizeChannelName(input: string): string {
-  return input.trim().toLowerCase().replace(/^#/, '');
+  return input.trim().toLowerCase();
 }
 
 function normalizeUsername(input: string): string {
@@ -88,21 +107,55 @@ function sortUserIds(userIds: string[]): string[] {
   return [...new Set(userIds)].sort((left, right) => left.localeCompare(right));
 }
 
+function validateColor(color: unknown): string | null {
+  if (color === null) return null;
+  if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) throw new Error('invalid color');
+  return color.toLowerCase();
+}
+
+function assertChannelAccess(channel: StoredWorkspaceChannel, actorUserId: string): void {
+  if (channel.visibility === 'private' && !channel.member_user_ids?.includes(actorUserId)) {
+    throw new Error('channel not found in workspace');
+  }
+}
+
+function checkedMembers(userIds: unknown, workspaceId: string): string[] {
+  if (!Array.isArray(userIds) || userIds.some((id) => typeof id !== 'string')) {
+    throw new Error('invalid member list');
+  }
+  const allowed = getMemberUserIds(workspaceId);
+  if (userIds.some((id) => !allowed.has(id))) throw new Error('one or more members were not found in the workspace');
+  return sortUserIds(userIds);
+}
+
 function toPublicMessage(item: StoredWorkspaceMessage, author: StoredUser | undefined): WorkspaceMessage {
   return {
     ...item,
     author_username: author?.username ?? 'unknown',
+    attachments: getDb().prepare(
+      'SELECT attachment_id, name, content_type, size FROM message_attachments WHERE message_id = ? ORDER BY rowid',
+    ).all(item.message_id) as MessageAttachment[],
   };
+}
+
+/**
+ * Users of a workspace (= environment): its members, plus the acting user when they reach it as a platform
+ * administrator without being a member (access is validated by the environment middleware).
+ */
+function getWorkspaceUsers(users: StoredUser[], workspaceId: string, actorUsername = ''): StoredUser[] {
+  const memberIds = getMemberUserIds(workspaceId);
+  const normalizedActor = normalizeUsername(actorUsername);
+  return users.filter((user) => memberIds.has(user.user_id)
+    || (normalizedActor !== '' && normalizeUsername(user.username) === normalizedActor));
 }
 
 function resolveWorkspaceActor(workspaceUsers: StoredUser[], actorUsername: string): StoredUser | undefined {
   const normalizedActor = normalizeUsername(actorUsername);
   if (!normalizedActor) {
-    return workspaceUsers[0];
+    return undefined;
   }
 
-  return workspaceUsers.find((user) => normalizeUsername(user.username) === normalizedActor)
-    ?? workspaceUsers[0];
+  return workspaceUsers.find((user) => normalizeUsername(user.username) === normalizedActor);
 }
 
 function ensureReadState(
@@ -110,7 +163,7 @@ function ensureReadState(
   participantUserIds: string[],
 ): StoredConversationReadState[] {
   const stateByUser = new Map(readState.map((entry) => [entry.user_id, entry]));
-  return participantUserIds.map((userId) => stateByUser.get(userId) ?? { user_id: userId, last_read_at: null });
+  return [...new Set(participantUserIds)].map((userId) => stateByUser.get(userId) ?? { user_id: userId, last_read_at: null });
 }
 
 function setLastReadAt(
@@ -163,14 +216,20 @@ function toPublicChannel(
   item: StoredWorkspaceChannel,
   actorUserId: string | undefined,
   conversationMessages: StoredWorkspaceMessage[],
-  workspaceUserIds: string[],
+  workspaceUsers: StoredUser[],
 ): WorkspaceChannel {
+  const workspaceUserIds = workspaceUsers.map((user) => user.user_id);
+  const memberIds = item.visibility === 'private' ? item.member_user_ids ?? [] : workspaceUserIds;
   const readState = ensureReadState(item.read_state, workspaceUserIds);
   return {
     channel_id: item.channel_id,
     workspace_id: item.workspace_id,
     name: item.name,
     description: item.description,
+    color: item.color ?? null,
+    visibility: item.visibility ?? 'public',
+    member_user_ids: memberIds,
+    member_usernames: memberIds.map((id) => workspaceUsers.find((user) => user.user_id === id)?.username ?? 'unknown'),
     unread: getUnreadCount(conversationMessages, actorUserId, readState),
     created_at: item.created_at,
     updated_at: item.updated_at,
@@ -227,6 +286,7 @@ function toPublicGroupConversation(
     workspace_id: item.workspace_id,
     name: item.name,
     description: item.description,
+    color: item.color ?? null,
     member_user_ids: item.member_user_ids,
     member_usernames: memberUsernames,
     unread: getUnreadCount(conversationMessages, actorUserId, readState),
@@ -248,22 +308,23 @@ export async function getWorkspaceMessagingState(
   actorUsername = '',
 ): Promise<WorkspaceMessagingState> {
   const storage = await readStorage();
-  const workspaceUsers = storage.users.filter((user) => user.workspace_id === workspaceId);
+  const workspaceUsers = getWorkspaceUsers(storage.users, workspaceId, actorUsername);
   const actor = resolveWorkspaceActor(workspaceUsers, actorUsername);
   const workspaceUserIds = workspaceUsers.map((user) => user.user_id);
 
   const channels = storage.messages.channels
     .filter((channel) => channel.workspace_id === workspaceId)
+    .filter((channel) => channel.visibility !== 'private' || Boolean(actor && channel.member_user_ids?.includes(actor.user_id)))
     .map((channel) => toPublicChannel(
       channel,
       actor?.user_id,
       getWorkspaceConversationMessages(storage.messages.items, workspaceId, 'channel', channel.channel_id),
-      workspaceUserIds,
+      workspaceUsers,
     ));
 
   const directs = storage.messages.directs
     .filter((direct) => direct.workspace_id === workspaceId)
-    .filter((direct) => !actor || direct.participant_user_ids.includes(actor.user_id))
+    .filter((direct) => Boolean(actor) && direct.participant_user_ids.includes(actor?.user_id ?? ''))
     .map((direct) => toPublicDirectConversation(
       direct,
       workspaceUsers,
@@ -274,7 +335,7 @@ export async function getWorkspaceMessagingState(
 
   const groups = storage.messages.groups
     .filter((group) => group.workspace_id === workspaceId)
-    .filter((group) => !actor || group.member_user_ids.includes(actor.user_id))
+    .filter((group) => Boolean(actor) && group.member_user_ids.includes(actor?.user_id ?? ''))
     .map((group) => toPublicGroupConversation(
       group,
       workspaceUsers,
@@ -315,7 +376,7 @@ export async function getWorkspaceMessagingState(
     direct_conversations: directs,
     group_conversations: groups,
     messages_by_conversation: messagesByConversation,
-    users: await listUsers(workspaceId),
+    users: (await listUsers()).filter((user) => workspaceUserIds.includes(user.user_id)),
   };
 }
 
@@ -323,19 +384,27 @@ export async function createWorkspaceChannel(
   workspaceId: string,
   name: string,
   description: string,
+  options: { visibility?: 'public' | 'private'; member_user_ids?: string[]; color?: string | null; actorUsername?: string } = {},
 ): Promise<WorkspaceChannel> {
-  const normalizedName = normalizeChannelName(name);
-  if (!normalizedName) {
+  const channelName = name.trim();
+  if (!channelName) {
     throw new Error('channel name is required');
   }
+  if (options.visibility !== undefined && options.visibility !== 'public' && options.visibility !== 'private') throw new Error('invalid visibility');
+  const color = options.color === undefined ? null : validateColor(options.color);
 
   let created: StoredWorkspaceChannel | null = null;
   let workspaceUsers: StoredUser[] = [];
 
   await updateStorage((current) => {
-    workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    workspaceUsers = getWorkspaceUsers(current.users, workspaceId, options.actorUsername);
+    const visibility = options.visibility ?? 'public';
+    const actor = visibility === 'private' ? assertActor(resolveWorkspaceActor(workspaceUsers, options.actorUsername ?? '')) : undefined;
+    const memberIds = actor
+      ? checkedMembers([...checkedMembers(options.member_user_ids ?? [], workspaceId), actor.user_id], workspaceId)
+      : [];
     const exists = current.messages.channels.some(
-      (channel) => channel.workspace_id === workspaceId && normalizeChannelName(channel.name) === normalizedName,
+      (channel) => channel.workspace_id === workspaceId && normalizeChannelName(channel.name) === normalizeChannelName(channelName),
     );
 
     if (exists) {
@@ -344,10 +413,13 @@ export async function createWorkspaceChannel(
 
     const now = new Date().toISOString();
     created = {
-      channel_id: randomUUID(),
+      channel_id: newId(),
       workspace_id: workspaceId,
-      name: normalizedName,
+      name: channelName,
       description: description.trim(),
+      color,
+      visibility,
+      member_user_ids: memberIds,
       read_state: workspaceUsers.map((user) => ({ user_id: user.user_id, last_read_at: null })),
       created_at: now,
       updated_at: now,
@@ -366,7 +438,7 @@ export async function createWorkspaceChannel(
     throw new Error('unable to create channel');
   }
 
-  return toPublicChannel(created, undefined, [], workspaceUsers.map((user) => user.user_id));
+  return toPublicChannel(created, undefined, [], workspaceUsers);
 }
 
 export async function updateWorkspaceChannel(
@@ -374,9 +446,11 @@ export async function updateWorkspaceChannel(
   channelId: string,
   name: string,
   description: string,
+  actorUsername = '',
+  options: { color?: string | null; member_user_ids?: string[] } = {},
 ): Promise<WorkspaceChannel> {
-  const normalizedName = normalizeChannelName(name);
-  if (!normalizedName) {
+  const channelName = name.trim();
+  if (!channelName) {
     throw new Error('channel name is required');
   }
 
@@ -384,11 +458,12 @@ export async function updateWorkspaceChannel(
   let workspaceUsers: StoredUser[] = [];
 
   await updateStorage((current) => {
-    workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
+    const actor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
     const duplicate = current.messages.channels.some((channel) => (
       channel.workspace_id === workspaceId
       && channel.channel_id !== channelId
-      && normalizeChannelName(channel.name) === normalizedName
+      && normalizeChannelName(channel.name) === normalizeChannelName(channelName)
     ));
 
     if (duplicate) {
@@ -400,10 +475,15 @@ export async function updateWorkspaceChannel(
         return channel;
       }
 
+      assertChannelAccess(channel, actor.user_id);
+      if (options.member_user_ids !== undefined && channel.visibility !== 'private') throw new Error('public channels include all workspace members');
+      const newMembers = options.member_user_ids === undefined ? [] : checkedMembers(options.member_user_ids, workspaceId);
       updated = {
         ...channel,
-        name: normalizedName,
+        name: channelName,
         description: description.trim(),
+        color: options.color === undefined ? channel.color ?? null : validateColor(options.color),
+        member_user_ids: sortUserIds([...(channel.member_user_ids ?? []), ...newMembers]),
         updated_at: new Date().toISOString(),
       };
       return updated;
@@ -430,19 +510,21 @@ export async function updateWorkspaceChannel(
     updated,
     undefined,
     [],
-    workspaceUsers.map((user) => user.user_id),
+    workspaceUsers,
   );
 }
 
-export async function deleteWorkspaceChannel(workspaceId: string, channelId: string): Promise<void> {
+export async function deleteWorkspaceChannel(workspaceId: string, channelId: string, actorUsername: string): Promise<void> {
   await updateStorage((current) => {
-    const exists = current.messages.channels.some(
+    const actor = assertActor(resolveWorkspaceActor(getWorkspaceUsers(current.users, workspaceId, actorUsername), actorUsername));
+    const channel = current.messages.channels.find(
       (channel) => channel.workspace_id === workspaceId && channel.channel_id === channelId,
     );
 
-    if (!exists) {
+    if (!channel) {
       throw new Error('channel not found in workspace');
     }
+    assertChannelAccess(channel, actor.user_id);
 
     return {
       ...current,
@@ -469,17 +551,13 @@ export async function createWorkspaceDirectConversation(
   let actor: StoredUser | undefined;
 
   await updateStorage((current) => {
-    workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     actor = resolveWorkspaceActor(workspaceUsers, actorUsername);
     const safeActor = assertActor(actor);
 
     const participant = workspaceUsers.find((user) => user.user_id === participantUserId);
     if (!participant) {
       throw new Error('participant user not found');
-    }
-
-    if (participant.user_id === safeActor.user_id) {
-      throw new Error('cannot start a direct conversation with yourself');
     }
 
     const pair = sortUserIds([safeActor.user_id, participant.user_id]);
@@ -499,13 +577,12 @@ export async function createWorkspaceDirectConversation(
 
     const now = new Date().toISOString();
     created = {
-      direct_id: randomUUID(),
+      direct_id: newId(),
       workspace_id: workspaceId,
       participant_user_ids: [safeActor.user_id, participant.user_id],
-      read_state: [
-        { user_id: safeActor.user_id, last_read_at: now },
-        { user_id: participant.user_id, last_read_at: null },
-      ],
+      read_state: sortUserIds([safeActor.user_id, participant.user_id]).map((userId) => ({
+        user_id: userId, last_read_at: userId === safeActor.user_id ? now : null,
+      })),
       created_at: now,
       updated_at: now,
     };
@@ -537,7 +614,7 @@ export async function deleteWorkspaceDirectConversation(
   actorUsername: string,
 ): Promise<void> {
   await updateStorage((current) => {
-    const workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    const workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     const actor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
     const direct = current.messages.directs.find(
       (item) => item.workspace_id === workspaceId && item.direct_id === directId,
@@ -572,35 +649,34 @@ export async function createWorkspaceGroupConversation(
   description: string,
   memberUserIds: string[],
   actorUsername: string,
+  color: string | null = null,
 ): Promise<WorkspaceGroupConversation> {
   const trimmedName = name.trim();
   if (!trimmedName) {
     throw new Error('group name is required');
   }
+  const validColor = validateColor(color);
 
   let created: StoredGroupConversation | null = null;
   let workspaceUsers: StoredUser[] = [];
 
   await updateStorage((current) => {
-    workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     const actor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
 
-    const nextMemberIds = sortUserIds([...memberUserIds, actor.user_id]);
+    const nextMemberIds = sortUserIds([...checkedMembers(memberUserIds, workspaceId), actor.user_id]);
     const resolvedMembers = nextMemberIds.map((userId) => workspaceUsers.find((user) => user.user_id === userId));
     if (resolvedMembers.some((user) => !user)) {
       throw new Error('one or more group members were not found in the workspace');
     }
 
-    if (nextMemberIds.length < 2) {
-      throw new Error('group must include at least two workspace users');
-    }
-
     const now = new Date().toISOString();
     created = {
-      group_id: randomUUID(),
+      group_id: newId(),
       workspace_id: workspaceId,
       name: trimmedName,
       description: description.trim(),
+      color: validColor,
       member_user_ids: nextMemberIds,
       created_by_user_id: actor.user_id,
       read_state: nextMemberIds.map((userId) => ({
@@ -633,6 +709,7 @@ export async function updateWorkspaceGroupConversation(
   name: string,
   description: string,
   actorUsername: string,
+  options: { color?: string | null; member_user_ids?: string[] } = {},
 ): Promise<WorkspaceGroupConversation> {
   const trimmedName = name.trim();
   if (!trimmedName) {
@@ -644,7 +721,7 @@ export async function updateWorkspaceGroupConversation(
   let actor: StoredUser | undefined;
 
   await updateStorage((current) => {
-    workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     const safeActor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
     actor = safeActor;
 
@@ -657,10 +734,13 @@ export async function updateWorkspaceGroupConversation(
         throw new Error('you are not a member of this group');
       }
 
+      const newMembers = options.member_user_ids === undefined ? [] : checkedMembers(options.member_user_ids, workspaceId);
       updated = {
         ...group,
         name: trimmedName,
         description: description.trim(),
+        color: options.color === undefined ? group.color ?? null : validateColor(options.color),
+        member_user_ids: sortUserIds([...group.member_user_ids, ...newMembers]),
         updated_at: new Date().toISOString(),
       };
       return updated;
@@ -692,7 +772,7 @@ export async function deleteWorkspaceGroupConversation(
   actorUsername: string,
 ): Promise<void> {
   await updateStorage((current) => {
-    const workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    const workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     const actor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
     const group = current.messages.groups.find(
       (item) => item.workspace_id === workspaceId && item.group_id === groupId,
@@ -728,7 +808,7 @@ export async function markWorkspaceConversationRead(
   actorUsername: string,
 ): Promise<void> {
   await updateStorage((current) => {
-    const workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    const workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     const actor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
     const now = new Date().toISOString();
 
@@ -739,6 +819,7 @@ export async function markWorkspaceConversationRead(
           return channel;
         }
 
+        assertChannelAccess(channel, actor.user_id);
         found = true;
         return {
           ...channel,
@@ -827,24 +908,46 @@ export async function createWorkspaceConversationMessage(
   conversationId: string,
   content: string,
   actorUsername: string,
+  attachments: AttachmentInput[] = [],
 ): Promise<WorkspaceMessage> {
   const trimmed = content.trim();
-  if (!trimmed) {
+  if (!trimmed && attachments.length === 0) {
     throw new Error('message content is required');
   }
+  if (attachments.length > MAX_ATTACHMENTS) throw new Error('at most 5 attachments are allowed');
+  let totalSize = 0;
+  const files = attachments.map((attachment) => {
+    if (!attachment || typeof attachment.name !== 'string' || typeof attachment.content_type !== 'string'
+      || typeof attachment.data !== 'string' || !attachment.name.trim() || attachment.name.length > 255
+      || attachment.content_type.length > 255 || !/^[A-Za-z0-9+/]*={0,2}$/.test(attachment.data)
+      || attachment.data.length % 4 !== 0) {
+      throw new Error('invalid attachment');
+    }
+    const data = Buffer.from(attachment.data, 'base64');
+    if (data.toString('base64') !== attachment.data) throw new Error('invalid attachment data');
+    totalSize += data.length;
+    if (totalSize > MAX_ATTACHMENT_BYTES) throw new Error('attachments exceed the 5 MB limit');
+    return {
+      attachment_id: newId(),
+      name: attachment.name.trim(),
+      content_type: attachment.content_type || 'application/octet-stream',
+      size: data.length,
+      data,
+    };
+  });
 
   let created: StoredWorkspaceMessage | null = null;
   let author: StoredUser | undefined;
 
   await updateStorage((current) => {
-    const workspaceUsers = current.users.filter((user) => user.workspace_id === workspaceId);
+    const workspaceUsers = getWorkspaceUsers(current.users, workspaceId, actorUsername);
     const safeAuthor = assertActor(resolveWorkspaceActor(workspaceUsers, actorUsername));
     author = safeAuthor;
     const now = new Date().toISOString();
 
     const nextMessages = [...current.messages.items];
     created = {
-      message_id: randomUUID(),
+      message_id: newId(),
       workspace_id: workspaceId,
       conversation_type: conversationType,
       conversation_id: conversationId,
@@ -862,6 +965,7 @@ export async function createWorkspaceConversationMessage(
           return channel;
         }
 
+        assertChannelAccess(channel, safeAuthor.user_id);
         found = true;
         return {
           ...channel,
@@ -947,6 +1051,12 @@ export async function createWorkspaceConversationMessage(
         items: nextMessages,
       },
     };
+  }, (db) => {
+    if (!created) throw new Error('unable to create message');
+    const insert = db.prepare(`INSERT INTO message_attachments
+      (attachment_id, message_id, name, content_type, size, data)
+      VALUES (@attachment_id, @message_id, @name, @content_type, @size, @data)`);
+    for (const file of files) insert.run({ ...file, message_id: created.message_id });
   });
 
   if (!created) {
@@ -954,6 +1064,20 @@ export async function createWorkspaceConversationMessage(
   }
 
   return toPublicMessage(created, author);
+}
+
+export async function getWorkspaceAttachment(
+  workspaceId: string,
+  attachmentId: string,
+  actorUsername: string,
+): Promise<{ name: string; data: Buffer; content_type: string } | null> {
+  const state = await getWorkspaceMessagingState(workspaceId, actorUsername);
+  const visible = Object.values(state.messages_by_conversation).some((messages) =>
+    messages.some((message) => message.attachments.some((attachment) => attachment.attachment_id === attachmentId)),
+  );
+  if (!visible) return null;
+  return (getDb().prepare('SELECT name, content_type, data FROM message_attachments WHERE attachment_id = ?')
+    .get(attachmentId) as { name: string; data: Buffer; content_type: string } | undefined) ?? null;
 }
 
 export async function createWorkspaceMessage(
@@ -970,5 +1094,7 @@ export async function createWorkspaceUser(
   username: string,
   password: string,
 ): Promise<PublicUser> {
-  return createUser(username, password, workspaceId);
+  const created = await createUser(username, password, workspaceId);
+  ensureMembership(workspaceId, created.user_id);
+  return created;
 }

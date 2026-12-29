@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { readdir, readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 import cron from 'node-cron';
-import { v4 as uuid } from 'uuid';
+import { newId } from '../storage/ids';
 import type { CronJob } from '../../types';
 
 const MANAGED_MARKER = '# POLARSTAR-CRON:';
@@ -677,7 +677,7 @@ export async function listJobs(): Promise<CronJob[]> {
 
 export async function createJob(data: Pick<CronJob, 'name' | 'schedule' | 'command' | 'enabled'>): Promise<CronJob> {
   const job: CronJob = {
-    id: uuid(),
+    id: newId(),
     name: data.name.trim(),
     schedule: data.schedule.trim(),
     command: data.command.trim(),

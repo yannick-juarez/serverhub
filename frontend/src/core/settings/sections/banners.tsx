@@ -11,6 +11,7 @@ import {
   type WorkspaceBanner,
 } from "../../../data/workspaces";
 import type { SettingsSectionDefinition } from "../types";
+import { useToaster } from "../../../ui/toaster-context";
 
 const BACKGROUND_OPTION_LABELS: Record<string, string> = {
   "bg-red-500": "Red",
@@ -43,6 +44,7 @@ function slugify(value: string): string {
 }
 
 const BannersSettingsSection = () => {
+  const toaster = useToaster();
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -101,12 +103,12 @@ const BannersSettingsSection = () => {
   const createBanner = async () => {
     const id = slugify(newName || newLabel);
     if (!id) {
-      setError("Banner name is required.");
+      toaster.error("Banner name is required.");
       return;
     }
 
     if (banners.some((banner) => banner.id === id)) {
-      setError("A banner with this name already exists.");
+      toaster.error("A banner with this name already exists.");
       return;
     }
 
@@ -128,7 +130,7 @@ const BannersSettingsSection = () => {
       setNewForeground(BANNER_FOREGROUND_OPTIONS[0]);
       setShowCreateForm(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create banner");
+      toaster.error(err instanceof Error ? err.message : "Unable to create banner");
     } finally {
       setSavingKey(null);
     }
@@ -141,7 +143,7 @@ const BannersSettingsSection = () => {
     const nextName = draft.name.trim();
     const nextLabel = draft.label.trim();
     if (!nextName || !nextLabel) {
-      setError("Banner name and label are required.");
+      toaster.error("Banner name and label are required.");
       return;
     }
 
@@ -162,7 +164,7 @@ const BannersSettingsSection = () => {
       setError(null);
       await persist(nextBanners, workspaces);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save banner");
+      toaster.error(err instanceof Error ? err.message : "Unable to save banner");
     } finally {
       setSavingKey(null);
     }
@@ -182,14 +184,14 @@ const BannersSettingsSection = () => {
       setError(null);
       await persist(nextBanners, nextWorkspaces);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to delete banner");
+      toaster.error(err instanceof Error ? err.message : "Unable to delete banner");
     } finally {
       setSavingKey(null);
     }
   };
 
   if (loading) {
-    return <div className="rounded-xl border border-white/10 bg-black/30 p-4 text-sm text-slate-300">Loading banners...</div>;
+    return <div className="rounded-xl border border-white/10 bg-black/30 p-4 text-sm text-gray-300">Loading banners...</div>;
   }
 
   return (
@@ -197,10 +199,10 @@ const BannersSettingsSection = () => {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h2 className="text-lg font-semibold">Banners</h2>
-          <p className="mt-1 text-xs text-slate-400">Create, edit and delete workspace banners used across the app.</p>
+          <p className="mt-1 text-xs text-gray-400">Modèles de bannières proposés lors de la configuration des environnements.</p>
         </div>
         <button
-          className="shrink-0 self-start rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold text-slate-100 transition hover:bg-white/15"
+          className="shrink-0 self-start rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold text-gray-100 transition hover:bg-white/15"
           onClick={() => setShowCreateForm((prev) => !prev)}
         >
           {showCreateForm ? "Cancel" : "+ Add banner"}
@@ -213,19 +215,19 @@ const BannersSettingsSection = () => {
         <div className="mt-3 rounded-xl border border-white/10 bg-black/30 p-3">
           <div className="grid grid-cols-1 gap-2 lg:grid-cols-[1fr_1fr_180px_140px_auto]">
             <input
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-gray-100 outline-none"
               value={newName}
               onChange={(event) => setNewName(event.target.value)}
               placeholder="Banner name"
             />
             <input
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-gray-100 outline-none"
               value={newLabel}
               onChange={(event) => setNewLabel(event.target.value)}
               placeholder="Banner label"
             />
             <select
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-gray-100 outline-none"
               value={newBackground}
               onChange={(event) => setNewBackground(event.target.value)}
             >
@@ -236,7 +238,7 @@ const BannersSettingsSection = () => {
               ))}
             </select>
             <select
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-slate-100 outline-none"
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-gray-100 outline-none"
               value={newForeground}
               onChange={(event) => setNewForeground(event.target.value)}
             >
@@ -261,7 +263,7 @@ const BannersSettingsSection = () => {
 
       <div className="mt-4 overflow-hidden rounded-xl border border-white/10">
         <table className="min-w-full text-sm">
-          <thead className="bg-white/5 text-left text-xs uppercase tracking-wider text-slate-400">
+          <thead className="bg-white/5 text-left text-xs uppercase tracking-wider text-gray-400">
             <tr>
               <th className="px-3 py-2">Name</th>
               <th className="px-3 py-2">Label</th>
@@ -278,10 +280,10 @@ const BannersSettingsSection = () => {
               const deleteKey = `delete:${banner.id}`;
 
               return (
-                <tr key={banner.id} className="bg-black/10 text-slate-200">
+                <tr key={banner.id} className="bg-black/10 text-gray-200">
                   <td className="px-3 py-2">
                     <input
-                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-slate-100 outline-none"
+                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-gray-100 outline-none"
                       value={draft.name}
                       onChange={(event) =>
                         setDrafts((prev) => ({
@@ -293,7 +295,7 @@ const BannersSettingsSection = () => {
                   </td>
                   <td className="px-3 py-2">
                     <input
-                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-slate-100 outline-none"
+                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-gray-100 outline-none"
                       value={draft.label}
                       onChange={(event) =>
                         setDrafts((prev) => ({
@@ -305,7 +307,7 @@ const BannersSettingsSection = () => {
                   </td>
                   <td className="px-3 py-2">
                     <select
-                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-slate-100 outline-none"
+                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-gray-100 outline-none"
                       value={draft.background}
                       onChange={(event) =>
                         setDrafts((prev) => ({
@@ -323,7 +325,7 @@ const BannersSettingsSection = () => {
                   </td>
                   <td className="px-3 py-2">
                     <select
-                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-slate-100 outline-none"
+                      className="w-full rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-gray-100 outline-none"
                       value={draft.foreground}
                       onChange={(event) =>
                         setDrafts((prev) => ({
@@ -377,6 +379,13 @@ const BannersSettingsSection = () => {
 };
 
 export const settingsSection: SettingsSectionDefinition = {
+  available: ({ isPlatformAdmin }) => isPlatformAdmin,
+  parameters: [
+    { label: "Banner name", keywords: "template new banner" },
+    { label: "Banner label", keywords: "text template" },
+    { label: "Banner background color", find: "Background", keywords: "colour" },
+    { label: "Banner text color", find: "Text", keywords: "colour" },
+  ],
   key: "banners",
   label: "Banners",
   description: "Create, edit and remove workspace banners",

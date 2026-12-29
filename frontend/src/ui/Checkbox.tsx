@@ -19,13 +19,13 @@ export default function Checkbox({ label, description, id, className = "", disab
         type="checkbox"
         disabled={disabled}
         aria-describedby={description ? descriptionId : props["aria-describedby"]}
-        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-white/20 bg-white/10 accent-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-50"
+        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-white/20 bg-white/10 accent-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-50"
       />
       <div>
-        <label htmlFor={inputId} className={`text-xs font-medium text-slate-100 ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+        <label htmlFor={inputId} className={`text-xs font-medium text-gray-100 ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
           {label}
         </label>
-        {description ? <p id={descriptionId} className="mt-1 text-xs text-slate-400">{description}</p> : null}
+        {description ? <p id={descriptionId} className="mt-1 text-xs text-gray-400">{description}</p> : null}
       </div>
     </div>
   );

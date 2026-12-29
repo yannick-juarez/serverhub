@@ -1,3 +1,6 @@
+import Cookies from "js-cookie";
+import type { MessageAttachment } from "./messages";
+
 export type WsMessageEvent = {
   type: "message" | "notification" | "typing" | "status";
   payload: Record<string, unknown>;
@@ -11,6 +14,7 @@ export type WsNewMessage = {
   author_user_id: string;
   author_username: string;
   content: string;
+  attachments: MessageAttachment[];
   created_at: string;
   updated_at: string;
 };
@@ -36,9 +40,10 @@ export const connectWebSocket = (workspaceId: string) => {
   try {
     const url = new URL(getWsUrl());
     url.searchParams.set("workspace", workspaceId);
+    url.searchParams.set("token", Cookies.get("token") ?? "");
     
     ws = new WebSocket(url.toString());
-    console.log("[WS] Connecting to", url.toString());
+    console.log("[WS] Connecting to workspace", workspaceId);
 
     ws.addEventListener("open", () => {
       console.log("✓ WebSocket connected");
@@ -57,8 +62,8 @@ export const connectWebSocket = (workspaceId: string) => {
     ws.addEventListener("close", (event) => {
       console.log(`✗ WebSocket disconnected (code ${event.code})`);
       ws = null;
-      // Only reconnect on abnormal closure
-      if (event.code !== 1000) {
+      // Only reconnect on abnormal closure; 1008 means access to the environment was refused.
+      if (event.code !== 1000 && event.code !== 1008) {
         scheduleReconnect(workspaceId);
       }
     });

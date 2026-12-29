@@ -14,8 +14,6 @@ dist-ssr
 
 .env
 
-src/apps/situations/
-src/apps/tools/
 src/apps/stats/
 src/apps/stats/
 

@@ -1,12 +1,13 @@
-import { BiMessageDetail } from 'react-icons/bi';
+import { BiSolidMessageDetail } from 'react-icons/bi';
 import type { AppManifest } from '../types';
 
 export const app: AppManifest = {
   id: 'messages',
   to: '/messages',
-  icon: <BiMessageDetail className="h-4 w-4" />,
+  icon: <BiSolidMessageDetail className="h-4 w-4" />,
   label: 'Messages',
   title: 'MESSAGES',
+  description: 'Channels and private conversations',
   menus: [],
   showInFooter: false,
   showInSideDock: true,

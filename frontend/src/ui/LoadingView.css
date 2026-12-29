@@ -1,0 +1,110 @@
+/* No specificity: a page can set its own min-height. */
+:where(.loading-view) {
+  min-height: 18rem;
+}
+
+.loading-view {
+  position: relative;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.loading-view-scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.loading-view-glow {
+  position: absolute;
+  width: clamp(12rem, 28vw, 26rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  filter: blur(80px);
+  opacity: 0.12;
+  animation: loading-view-drift 9s ease-in-out infinite alternate;
+}
+
+.loading-view-glow-primary {
+  top: -20%;
+  left: 5%;
+}
+
+.loading-view-glow-secondary {
+  right: 0;
+  bottom: -30%;
+  opacity: 0.08;
+  animation-delay: -4.5s;
+  animation-direction: alternate-reverse;
+}
+
+.loading-view-dots {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mask-image: radial-gradient(ellipse at center, black 15%, transparent 80%);
+}
+
+.loading-view-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 2rem;
+}
+
+.loading-view-icon {
+  display: grid;
+  width: 3.5rem;
+  height: 3.5rem;
+  margin-bottom: 0.25rem;
+  place-items: center;
+  border-width: 1px;
+  border-radius: 1rem;
+  box-shadow: 0 0 45px rgb(0 0 0 / 35%);
+  backdrop-filter: blur(12px);
+}
+
+.loading-view-icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.loading-view-indicator {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  animation: loading-view-breathe 1.8s ease-in-out infinite alternate;
+}
+
+.loading-view-delayed {
+  animation: loading-view-appear 240ms ease-out 150ms backwards;
+}
+
+@keyframes loading-view-appear {
+  from { opacity: 0; }
+}
+
+@keyframes loading-view-drift {
+  from { transform: translate(-5%, -5%) scale(0.9); }
+  to { transform: translate(15%, 12%) scale(1.15); }
+}
+
+@keyframes loading-view-breathe {
+  from { opacity: 0.4; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-view-glow,
+  .loading-view-indicator {
+    animation: none;
+  }
+}

@@ -1,9 +1,5 @@
 # ── Storage (generated at runtime — never commit prod data) ──────────────────
-backend/storage/app.db
-backend/storage/app.db-shm
-backend/storage/app.db-wal
-backend/storage/app-storage.json
-backend/storage/app-storage.json.migrated
+backend/storage/
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 backend/.env
@@ -12,6 +8,7 @@ backend/.env
 # ── Build outputs ─────────────────────────────────────────────────────────────
 backend/dist/
 frontend/dist/
+desktop/dist/
 
 # ── Dependencies ──────────────────────────────────────────────────────────────
 node_modules/
@@ -27,3 +24,13 @@ frontend/node_modules/
 *.log
 logs/
 send_nmrc_backup_to_nas.log
+
+# ── dev.sh ───────────────────────────────────────────────────────────────────
+.dev.pid
+
+# ── Local samples and tests ───────────────────────────────────────────────────
+samples/
+.claude/
+.github/
+frontend/src/pages/Test.tsx
+frontend/src/pages/SampleScene3D.tsx

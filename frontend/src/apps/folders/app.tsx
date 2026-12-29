@@ -3,11 +3,12 @@ import type { AppManifest } from '../types';
 
 export const app: AppManifest = {
   id: 'folders',
-  to: '/folders',
-  routes: ['/folders', '/files'],
+  to: '/files',
+  routes: ['/files'],
   icon: <FaFolder className="h-4 w-4" />,
   label: 'Files',
   title: 'FILES',
+  description: 'Browse, preview and share files',
   menus: [
     {
       label: 'File',

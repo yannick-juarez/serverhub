@@ -8,6 +8,8 @@ import fs from 'fs';
 import { config } from './config/env';
 import { router } from './routes';
 import { errorHandler } from './middleware/errorHandler';
+import { serveFrontend } from './middleware/frontend';
+import { resolveSession } from './modules/auth/auth.service';
 
 const app = express();
 const maintenanceFlagPath = path.resolve(process.cwd(), 'storage', 'maintenance.flag');
@@ -95,27 +97,48 @@ app.use(
   cors({
     origin: config.corsOrigins,
     credentials: true,
+    exposedHeaders: ['X-Feed-Source-Url'],
   }),
 );
 
+// nginx sits in front (one hop): without this every request is keyed as 127.0.0.1 and all clients share one bucket.
+app.set('trust proxy', 1);
+
+// Strict limiter on login only: the generous global limit below must not open the door to password guessing.
 app.use(
+  '/api/auth/login',
   rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 min
-    max: 300,
+    windowMs: 15 * 60 * 1000,
+    max: 20,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: (req) => req.path.startsWith('/monitoring'),
   }),
 );
 
-// Dedicated, lenient limiter for monitoring polling endpoints
+// Requests carrying a valid session token are already authenticated, and password guessing is
+// covered by the login limiter above: counting them only locked out a busy dashboard (polling apps,
+// several tabs) until the in-memory counter was reset by a restart. So the general limiter below
+// only meters anonymous traffic.
+function hasValidSession(req: express.Request): boolean {
+  const header = req.headers.authorization;
+  return Boolean(header?.startsWith('Bearer ') && resolveSession(header.slice(7)));
+}
+
+// Signed capability links loaded by <img>/<video> without a session header: unguessable, and a
+// video seek or a graph full of photos fires many requests.
+const SIGNED_LINK_PREFIXES = ['/api/media/stream', '/api/graph-photos', '/api/assets/f'];
+
+// At app level req.path still carries the /api prefix. Static frontend files are not counted.
 app.use(
-  '/api/monitoring',
   rateLimit({
-    windowMs: 60 * 1000, // 1 min
-    max: 60,             // 1 req/s sustained
+    windowMs: 15 * 60 * 1000,
+    max: 600,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) =>
+      !req.path.startsWith('/api/')
+      || SIGNED_LINK_PREFIXES.some((prefix) => req.path.startsWith(prefix))
+      || hasValidSession(req),
   }),
 );
 
@@ -125,7 +148,7 @@ app.use(express.urlencoded({ extended: true }));
 
 // ─── Logging ─────────────────────────────────────────────────────────────────
 if (config.nodeEnv !== 'test') {
-  app.use(morgan('dev'));
+  app.use(morgan('dev', { skip: (req) => req.path === '/api/feeds/stream' }));
 }
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
@@ -160,13 +183,7 @@ app.get('/health', (_req, res) => {
 
 // ─── Serve built frontend (production standalone mode) ────────────────────────
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');
-if (fs.existsSync(frontendDist)) {
-  app.use(express.static(frontendDist));
-  // SPA fallback — toutes les routes non-API renvoient index.html
-  app.get(/^(?!\/api\/).*/, (_req, res) => {
-    res.sendFile(path.join(frontendDist, 'index.html'));
-  });
-}
+if (fs.existsSync(frontendDist)) app.use(serveFrontend(frontendDist));
 
 // ─── Error handler ───────────────────────────────────────────────────────────
 app.use(errorHandler);

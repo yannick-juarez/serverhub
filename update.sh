@@ -90,7 +90,7 @@ cd "$APP_DIR/backend" && npm install --silent
 ok "Backend dependencies ready"
 
 step "Installing frontend dependencies..."
-cd "$APP_DIR/frontend" && npm install --silent
+cd "$APP_DIR/frontend" && ONNXRUNTIME_NODE_INSTALL_CUDA="${ONNXRUNTIME_NODE_INSTALL_CUDA:-skip}" npm install --silent
 ok "Frontend dependencies ready"
 
 step "Building frontend..."
