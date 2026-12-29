@@ -201,7 +201,7 @@ const Login = () => {
               </button>
             )}
             {canUseBrowser && <p role="status" className="text-xs leading-relaxed text-gray-400">
-              {inBrowser ? "Continue in your browser: it brings you back here." : "To use a passkey or a saved password."}
+              {inBrowser ? "Continue in your browser: it brings you back here." : "To use a saved password."}
             </p>}
             {error && <p role="alert" className="text-red-400 text-xs mt-2">{error}</p>}
             <div className="flex justify-between gap-2 pt-1 text-xs text-gray-400">

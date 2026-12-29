@@ -700,6 +700,7 @@ npm run icons                         # redraws assets/ from the Polarstar mark
 - **Passkeys and passwords.** macOS only gives passkeys and password suggestions to apps signed by an Apple developer.
   *Sign in with your browser* (and *Sign up in your browser*) goes through `/open-app/…` in the default browser, where both
   work, and comes back by a `polarstar://` link with a single-use code: only an installed app receives it, not `npm start`.
+  Passkeys are hidden in the app until the `PASSKEYS` flag of `src/page-preload.ts` is on (it needs a signed build).
   In a field, right-click → *AutoFill* offers the passwords saved on the Mac.
 - **Links.** `polarstar://files?path=…` opens a page of the platform. Other sites open in the browser. Downloads go
   to the Downloads folder.

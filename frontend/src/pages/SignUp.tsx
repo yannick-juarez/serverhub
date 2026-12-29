@@ -184,7 +184,7 @@ export default function SignUp() {
       </form>
       {canUseBrowser && step === 0 ? <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
         <Button className="w-full" variant="secondary" onClick={() => void continueInBrowser({ signUp: true, invitation, next: invitation ? destination : null })}>Sign up in your browser</Button>
-        <p className="text-xs leading-relaxed text-gray-400">To get a suggested password or add a passkey. Your browser then brings you back here.</p>
+        <p className="text-xs leading-relaxed text-gray-400">To get a suggested password. Your browser then brings you back here.</p>
       </div> : null}
     </PublicShell>
   );

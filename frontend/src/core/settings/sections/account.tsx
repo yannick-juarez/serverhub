@@ -12,8 +12,7 @@ import Skeleton from "../../../ui/Skeleton";
 import { useToaster } from "../../../ui/toaster-context";
 import { AvatarField, IdentityFields, MIN_PASSWORD, NewPasswordField, PROFILE_LIMITS, TextField, type Identity } from "../../account/AccountFields";
 import { useAccount } from "../../account/context";
-import { desktopApp } from "../../desktopApp";
-import { createPasskey, isPasskeyCancelled, passkeyErrorMessage, passkeysAvailable } from "../../account/passkeys";
+import { createPasskey, isPasskeyCancelled, passkeyErrorMessage, passkeysAvailable, passkeysShown } from "../../account/passkeys";
 import { labelClass } from "../../environments/EnvironmentFields";
 import { saveSession } from "../../session";
 import type { SettingsSectionDefinition } from "../types";
@@ -165,7 +164,6 @@ function PasskeysBlock() {
         </ul>
       ) : null}
       {available ? <Button variant="secondary" loading={busy} onClick={() => void run("The passkey was not added", createPasskey)}><HiOutlineFingerPrint className="h-4 w-4" />Add a passkey</Button>
-        : desktopApp?.openInBrowser ? <Button variant="secondary" onClick={() => desktopApp?.openInBrowser?.(window.location.pathname)}><HiOutlineFingerPrint className="h-4 w-4" />Add a passkey in your browser</Button>
         : <p className="text-xs leading-relaxed text-gray-400">Browsers only offer passkeys on a secure address (https) with a domain name.</p>}
     </Block>
   );
@@ -192,7 +190,7 @@ function AccountSettingsSection() {
         <ProfileBlock key={`profile:${account.userId}`} account={account} />
         <EmailBlock key={`email:${account.email}`} account={account} />
         <PasswordBlock username={account.username} />
-        <PasskeysBlock />
+        {passkeysShown ? <PasskeysBlock /> : null}
         <SessionsBlock />
       </> : <Skeleton className="h-64 max-w-2xl" />}
     </>
@@ -207,12 +205,12 @@ export const settingsSection: SettingsSectionDefinition = {
     { label: "Photo", find: "Choose a photo", keywords: "avatar picture" },
     { label: "Email address", find: "Email", keywords: "mail confirm" },
     { label: "Password", find: "Current password", keywords: "change reset" },
-    { label: "Passkeys", keywords: "access key fingerprint face security" },
+    ...(passkeysShown ? [{ label: "Passkeys", keywords: "access key fingerprint face security" }] : []),
     { label: "Sign out other devices", find: "Sign out my other devices", keywords: "sessions logout" },
   ],
   key: "account",
   label: "Account",
-  description: "Profile, photo, email, password and passkeys",
+  description: passkeysShown ? "Profile, photo, email, password and passkeys" : "Profile, photo, email and password",
   component: AccountSettingsSection,
   icon: HiOutlineUserCircle,
   color: {

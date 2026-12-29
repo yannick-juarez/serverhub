@@ -2,6 +2,8 @@
 export type DesktopBridge = {
   focus: () => void;
   notified: () => void;
+  /** Whether this build of the app can use passkeys: see PASSKEYS in desktop/src/page-preload.ts. */
+  passkeys?: boolean;
   openInBrowser?: (path: string) => void;
   /** Absent in the windows opened by the page: they have no title bar of their own. */
   setBanner?: (banner: { label: string; background: string; foreground: string } | null) => void;
